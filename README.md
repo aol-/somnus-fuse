@@ -1,0 +1,66 @@
+# Somnus Fuse (`somnus-fuse`)
+
+Zero-touch passive **Linux Desktop (Wayland / X11) + Android Phone** circadian sleep habit monitor, sensor-fusion analyzer, and interactive local HTML/PWA observatory (`GPL-3.0-or-later`).
+
+## Why Multi-Device Sensor Fusion?
+
+Desktop-only idle trackers overestimate sleep whenever you put your PC monitors to sleep at `22:00` and continue scrolling on your phone in bed until `01:45` — or wake up on your phone 40 minutes before walking to your desk. Phone-only passive trackers miss late-night passive media sessions (watching `Plex`, `mpv`, or browser video on desktop speakers after your phone is already on the nightstand).
+
+**Somnus Fuse** fuses both streams locally with zero cloud dependency and zero daily manual start/stop taps:
+
+- **Linux Desktop Passive Collector (`30s` low-overhead probe + `journalctl` historical backfill):**
+  - Reads hardware DPMS display-sleep state (`$XDG_RUNTIME_DIR/yuup-display-sleep-state`, `org.gnome.Mutter.DisplayConfig.PowerSaveMode`), physical idle milliseconds (`org.gnome.Mutter.IdleMonitor.GetIdletime`), and `loginctl` fallback.
+  - Attributes late-night passive playback via **PipeWire** (`pw-dump` active audio output streams) and **MPRIS** (`org.mpris.MediaPlayer2.*` `PlaybackStatus == 'Playing'`) — stripping media titles/URLs so only clean app names (`Plex`, `Brave`, `Firefox`, `Spotify`, `mpv`, `VLC`) are recorded.
+  - **Instant 30–45 Day Historical Backfill:** Parses `gnome-idle-watcher.service` systemd user logs on first launch (backdating idle-timeout sleep cutoffs by exact timeout seconds and filtering out blocked spurious non-physical DPMS wakes).
+- **Android Phone Zero-Touch Bridge (`/setup` QR + 1-Tap Webhooks):**
+  - Built-in `/setup` onboarding page with an offline **SVG QR code** (`qrencode`), instant live connection verifier, 1-tap pre-authenticated **MacroDroid** GET webhook URLs (`screen_unlock`, `screen_off`, `charging_on`, `charging_off`), downloadable **Tasker** profile (`somnus-fuse.prf.xml`), native **Sleep as Android** webhook endpoint, **Termux** passive script, and automatic **KDE Connect / GSConnect** D-Bus battery/charging listener.
+- **Circadian Sleep Inference & Habit Diagnostics:**
+  - **16:00 → 16:00 Circadian Windowing & Vector Circular Statistics:** Properly averages midnight-crossing bedtimes (`23:30` + `00:30` → `00:00 ± 30m` via unit-circle vector mean & angular SD).
+  - **Overnight Episode Stitching (`WASO`) vs Micro-Glances:** Separates brief `<90s` lock-screen clock checks from sustained mid-sleep awakenings (`WASO`), stitching fragmented nocturnal blocks into unified overnight episodes while logging secondary afternoon quiet blocks (`45–210m`) as **Daytime Naps**.
+  - **Habit Attribution Metrics:** Measures **In-Bed Phone Scroll After PC Off** (`+Xm`), **Morning Phone Linger Before Desk**, **Social Jetlag** (weekend vs weeknight sleep midpoint shift), **Rolling 7d & 14d Sleep Debt**, **0–100 Sleep Habit Score** (Duration + Consistency + Continuity + Screen Hygiene), and exports portable **Markdown / JSON / Print-PDF reports**.
+
+## Quick Start
+
+```bash
+git clone https://github.com/aol-/somnus-fuse.git
+cd somnus-fuse
+./install.sh
+```
+
+`install.sh` installs `~/.local/bin/somnus-fuse`, enables the `somnus-fuse.service` user daemon (`127.0.0.1:8940` + authenticated LAN webhook receiver), backfills historical PC sleep/wake logs, and prints your LAN Android QR setup link.
+
+### CLI Commands
+
+```bash
+somnus-fuse status                      # Show live PC state, Android link status & event counts
+somnus-fuse backfill --days 45          # Backfill historical systemd idle-watcher logs
+somnus-fuse report --days 30            # Print Markdown sleep habits report (saves to ~/.local/share/somnus-fuse/reports/)
+somnus-fuse report --format json        # Emit full structured JSON telemetry & nightly arrays
+somnus-fuse pair-url                    # Print LAN 1-tap Android QR setup & webhook URLs
+somnus-fuse open                        # Open http://127.0.0.1:8940/ Sleep Observatory in browser
+```
+
+### Opening LAN Firewall Port (Optional, `firewalld`)
+
+To allow your Android phone on your local subnet (e.g. `192.168.1.0/24`) to reach the webhook receiver on TCP `8940` while keeping non-LAN interfaces closed:
+
+```bash
+sudo firewall-cmd --permanent --add-rich-rule='rule family="ipv4" source address="192.168.1.0/24" port port="8940" protocol="tcp" accept'
+sudo firewall-cmd --reload
+```
+
+### Running Tests
+
+```bash
+python3 -m unittest discover -s tests -v
+```
+
+## Privacy & Security
+
+- **100% Local SQLite WAL Storage:** Stored in `~/.local/share/somnus-fuse/somnus.db` (`0600`) with a generated 256-bit Bearer token in `~/.config/somnus-fuse/config.json` (`0600`).
+- **Title-Free App Attribution:** Only normalized player names (never browser URLs, window titles, or filenames) are stored.
+- **LAN-Authenticated API:** Loopback (`127.0.0.1`) serves the desktop dashboard directly; non-loopback LAN clients require the pairing key (`?k=...` from the desktop QR code) or 256-bit Bearer API token.
+
+## License
+
+GPL-3.0-or-later — [labs.yuup.com](https://labs.yuup.com)

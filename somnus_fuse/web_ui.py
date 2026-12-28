@@ -1,0 +1,884 @@
+"""Self-contained interactive HTML/SVG Sleep Observatory Dashboard & Android Setup UI."""
+
+from __future__ import annotations
+
+import html
+import json
+from typing import Any
+
+from . import __version__
+from .android_templates import build_android_endpoints, generate_qr_svg
+
+ICON_SVG = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
+  <defs>
+    <linearGradient id="g" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#38bdf8"/>
+      <stop offset="55%" stop-color="#818cf8"/>
+      <stop offset="100%" stop-color="#34d399"/>
+    </linearGradient>
+  </defs>
+  <rect width="128" height="128" rx="28" fill="#070d19"/>
+  <rect x="6" y="6" width="116" height="116" rx="23" fill="none" stroke="url(#g)" stroke-width="3" opacity="0.5"/>
+  <path d="M78 26c-21 3-36 21-36 42 0 23 19 42 42 42 7 0 14-2 20-5-7 8-18 13-30 13-23 0-42-19-42-42 0-22 17-40 39-42 3 0 5-4 7-8z" fill="url(#g)"/>
+  <circle cx="88" cy="44" r="5" fill="#34d399"/>
+  <circle cx="72" cy="58" r="3.2" fill="#38bdf8"/>
+</svg>"""
+
+
+def render_dashboard_html(*, api_token_hint: str = "", lan_setup_url: str = "") -> str:
+    """Render the interactive local + mobile PWA sleep habits observatory."""
+    safe_setup = html.escape(lan_setup_url)
+    return f"""<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Somnus Fuse // Passive PC + Android Sleep Observatory</title>
+  <meta name="theme-color" content="#060b14">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="icon" type="image/svg+xml" href="/icon.svg">
+  <style>
+    :root {{
+      --bg: #060b14;
+      --bg-elev: #0b1322;
+      --card: #0e182a;
+      --card-hi: #132038;
+      --border: #1d3152;
+      --border-hi: #2d4c7c;
+      --text: #e6eefc;
+      --muted: #88a0c4;
+      --cyan: #38bdf8;
+      --indigo: #818cf8;
+      --violet: #c084fc;
+      --emerald: #34d399;
+      --amber: #fbbf24;
+      --coral: #fb7185;
+      --mono: 'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      --sans: Inter, system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    }}
+    * {{ box-sizing: border-box; margin: 0; padding: 0; }}
+    body {{
+      background: radial-gradient(circle at 15% 0%, rgba(56, 189, 248, 0.08), transparent 42%),
+                  radial-gradient(circle at 85% 5%, rgba(129, 140, 248, 0.09), transparent 40%),
+                  var(--bg);
+      color: var(--text);
+      font-family: var(--sans);
+      line-height: 1.5;
+      min-height: 100vh;
+      padding: 20px 16px 56px;
+    }}
+    .container {{ max-width: 1220px; margin: 0 auto; }}
+    header.topbar {{
+      display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center;
+      gap: 14px; padding: 14px 18px; background: rgba(14, 24, 42, 0.88);
+      border: 1px solid var(--border); border-radius: 12px; margin-bottom: 16px;
+      backdrop-filter: blur(10px);
+    }}
+    .brand {{ display: flex; align-items: center; gap: 12px; }}
+    .brand img {{ width: 38px; height: 38px; border-radius: 9px; }}
+    .brand h1 {{ font-size: 1.15rem; font-weight: 700; letter-spacing: -0.01em; }}
+    .brand .sub {{ font-size: 0.76rem; color: var(--muted); font-family: var(--mono); }}
+    .toolbar {{ display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }}
+    .pill {{
+      display: inline-flex; align-items: center; gap: 6px; padding: 5px 10px;
+      border-radius: 999px; font-size: 0.73rem; font-family: var(--mono); font-weight: 600;
+      border: 1px solid var(--border); background: var(--bg-elev); color: var(--muted);
+    }}
+    .pill.ok {{ border-color: rgba(52, 211, 153, 0.45); color: var(--emerald); background: rgba(52, 211, 153, 0.09); }}
+    .pill.warn {{ border-color: rgba(251, 191, 36, 0.45); color: var(--amber); background: rgba(251, 191, 36, 0.09); }}
+    .dot {{ width: 7px; height: 7px; border-radius: 50%; background: currentColor; display: inline-block; }}
+    button, select, a.btn {{
+      background: var(--card-hi); color: var(--text); border: 1px solid var(--border-hi);
+      padding: 7px 12px; border-radius: 8px; font-size: 0.78rem; font-weight: 600;
+      cursor: pointer; text-decoration: none; font-family: inherit; transition: all 0.16s;
+      display: inline-flex; align-items: center; gap: 6px;
+    }}
+    button:hover, select:hover, a.btn:hover {{ border-color: var(--cyan); color: var(--cyan); }}
+    .btn-accent {{
+      background: linear-gradient(135deg, rgba(56, 189, 248, 0.18), rgba(129, 140, 248, 0.18));
+      border-color: rgba(56, 189, 248, 0.55); color: var(--cyan);
+    }}
+    .banner-pair {{
+      display: none; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px;
+      padding: 13px 18px; border-radius: 11px; margin-bottom: 16px;
+      background: linear-gradient(90deg, rgba(251, 191, 36, 0.12), rgba(56, 189, 248, 0.08));
+      border: 1px solid rgba(251, 191, 36, 0.45);
+    }}
+    .banner-pair.visible {{ display: flex; }}
+    .banner-pair strong {{ color: var(--amber); }}
+    .banner-pair p {{ font-size: 0.84rem; color: var(--text); }}
+
+    .kpi-grid {{
+      display: grid; grid-template-columns: repeat(auto-fit, minmax(185px, 1fr));
+      gap: 12px; margin-bottom: 16px;
+    }}
+    .kpi {{
+      background: var(--card); border: 1px solid var(--border); border-radius: 11px;
+      padding: 14px 16px; display: flex; flex-direction: column; justify-content: space-between;
+    }}
+    .kpi-lbl {{ font-size: 0.71rem; text-transform: uppercase; letter-spacing: 0.07em; color: var(--muted); font-family: var(--mono); }}
+    .kpi-val {{ font-size: 1.55rem; font-weight: 800; font-family: var(--mono); margin: 5px 0 3px; color: #fff; }}
+    .kpi-sub {{ font-size: 0.74rem; color: var(--muted); }}
+
+    .grid-main {{ display: grid; grid-template-columns: 1fr; gap: 16px; margin-bottom: 16px; }}
+    .grid-split {{ display: grid; grid-template-columns: 1.35fr 1fr; gap: 16px; margin-bottom: 16px; }}
+    @media (max-width: 920px) {{ .grid-split {{ grid-template-columns: 1fr; }} }}
+
+    .panel {{
+      background: var(--card); border: 1px solid var(--border); border-radius: 12px;
+      padding: 18px; overflow: hidden;
+    }}
+    .panel-hdr {{
+      display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap;
+      gap: 10px; margin-bottom: 14px;
+    }}
+    .panel-title {{ font-size: 0.94rem; font-weight: 700; color: #fff; display: flex; align-items: center; gap: 8px; }}
+    .legend {{ display: flex; flex-wrap: wrap; gap: 12px; font-size: 0.73rem; color: var(--muted); font-family: var(--mono); }}
+    .leg-item {{ display: inline-flex; align-items: center; gap: 5px; }}
+    .swatch {{ width: 10px; height: 10px; border-radius: 3px; display: inline-block; }}
+
+    .hypno-wrap {{ overflow-x: auto; }}
+    .hypno-row {{
+      display: grid; grid-template-columns: 108px 1fr 78px 54px; gap: 10px;
+      align-items: center; padding: 5px 6px; border-radius: 7px; font-size: 0.76rem;
+      font-family: var(--mono); cursor: pointer; transition: background 0.12s;
+    }}
+    .hypno-row:hover {{ background: rgba(56, 189, 248, 0.08); }}
+    .hypno-hdr {{
+      color: var(--muted); font-size: 0.69rem; border-bottom: 1px solid var(--border);
+      padding-bottom: 7px; margin-bottom: 6px; cursor: default;
+    }}
+    .hypno-hdr:hover {{ background: transparent; }}
+    .track {{
+      position: relative; height: 20px; background: #070d18; border-radius: 5px;
+      border: 1px solid rgba(45, 76, 124, 0.4); overflow: hidden;
+      display: grid; grid-template-columns: repeat(48, 1fr);
+    }}
+    .cell-quiet {{ background: rgba(15, 23, 42, 0.45); }}
+    .cell-pc_input {{ background: rgba(56, 189, 248, 0.62); }}
+    .cell-pc_media {{ background: rgba(251, 191, 36, 0.72); }}
+    .cell-phone_active {{ background: rgba(192, 132, 252, 0.82); }}
+    .cell-both_active {{ background: linear-gradient(180deg, #38bdf8 50%, #c084fc 50%); }}
+    .cell-future {{ background: repeating-linear-gradient(45deg, #070d18, #070d18 3px, #0c1526 3px, #0c1526 6px); }}
+    .sleep-bar {{
+      position: absolute; top: 2px; bottom: 2px;
+      background: linear-gradient(90deg, rgba(52, 211, 153, 0.86), rgba(99, 102, 241, 0.88));
+      border: 1px solid rgba(167, 243, 208, 0.55); border-radius: 4px;
+      pointer-events: none; box-shadow: 0 0 10px rgba(52, 211, 153, 0.25);
+    }}
+    .target-guide {{
+      position: absolute; top: 0; bottom: 0; width: 1px;
+      background: rgba(255, 255, 255, 0.28); pointer-events: none;
+    }}
+    .axis-ticks {{
+      display: flex; justify-content: space-between; font-size: 0.67rem; color: var(--muted);
+    }}
+
+    .insights-list {{ list-style: none; display: flex; flex-direction: column; gap: 10px; }}
+    .insights-list li {{
+      padding: 11px 13px; background: var(--bg-elev); border-left: 3px solid var(--cyan);
+      border-radius: 0 8px 8px 0; font-size: 0.84rem; color: var(--text);
+    }}
+
+    table.log-table {{ width: 100%; border-collapse: collapse; font-size: 0.79rem; }}
+    table.log-table th, table.log-table td {{
+      padding: 9px 10px; text-align: left; border-bottom: 1px solid rgba(29, 49, 82, 0.65);
+    }}
+    table.log-table th {{ color: var(--muted); font-family: var(--mono); font-size: 0.7rem; text-transform: uppercase; }}
+    table.log-table tr:hover td {{ background: rgba(56, 189, 248, 0.05); }}
+    .score-badge {{
+      display: inline-block; min-width: 34px; text-align: center; padding: 2px 7px;
+      border-radius: 6px; font-family: var(--mono); font-weight: 700; font-size: 0.75rem;
+    }}
+    .sc-hi {{ background: rgba(52, 211, 153, 0.16); color: var(--emerald); border: 1px solid rgba(52, 211, 153, 0.4); }}
+    .sc-mid {{ background: rgba(251, 191, 36, 0.15); color: var(--amber); border: 1px solid rgba(251, 191, 36, 0.4); }}
+    .sc-low {{ background: rgba(251, 113, 133, 0.15); color: var(--coral); border: 1px solid rgba(251, 113, 133, 0.4); }}
+
+    dialog {{
+      background: var(--card); color: var(--text); border: 1px solid var(--border-hi);
+      border-radius: 13px; padding: 22px; max-width: 460px; width: calc(100% - 28px);
+      margin: auto; box-shadow: 0 24px 60px rgba(0,0,0,0.75);
+    }}
+    dialog::backdrop {{ background: rgba(3, 6, 14, 0.75); backdrop-filter: blur(4px); }}
+    .field {{ margin-bottom: 12px; display: flex; flex-direction: column; gap: 5px; font-size: 0.82rem; }}
+    .field input, .field textarea {{
+      background: var(--bg-elev); color: var(--text); border: 1px solid var(--border);
+      border-radius: 7px; padding: 8px 10px; font-family: inherit; font-size: 0.85rem;
+    }}
+    .tag-row {{ display: flex; flex-wrap: wrap; gap: 6px; }}
+    .tag-chip {{
+      padding: 4px 9px; border-radius: 999px; font-size: 0.74rem; border: 1px solid var(--border);
+      background: var(--bg-elev); cursor: pointer; user-select: none;
+    }}
+    .tag-chip.active {{ border-color: var(--cyan); color: var(--cyan); background: rgba(56, 189, 248, 0.14); }}
+
+    @media print {{
+      body {{ background: #fff; color: #0f172a; padding: 0; }}
+      header.topbar .toolbar, .banner-pair, button, select, a.btn {{ display: none !important; }}
+      .panel, .kpi, header.topbar {{ background: #fff; border-color: #cbd5e1; color: #0f172a; box-shadow: none; }}
+      .kpi-val, .panel-title {{ color: #0f172a; }}
+    }}
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header class="topbar">
+      <div class="brand">
+        <img src="/icon.svg" alt="Somnus Fuse icon">
+        <div>
+          <h1>Somnus Fuse <span style="color:var(--cyan);font-family:var(--mono);font-size:0.8rem;">v{__version__}</span></h1>
+          <div class="sub" id="statusSub">PASSIVE PC + ANDROID CIRCADIAN SLEEP OBSERVATORY</div>
+        </div>
+      </div>
+      <div class="toolbar">
+        <span class="pill ok" id="pcPill"><span class="dot"></span> PC: PROBING</span>
+        <span class="pill warn" id="phonePill"><span class="dot"></span> ANDROID: UNPAIRED</span>
+        <select id="daysSelect" aria-label="Analysis range">
+          <option value="7">Last 7 Nights</option>
+          <option value="14">Last 14 Nights</option>
+          <option value="30" selected>Last 30 Nights</option>
+          <option value="60">Last 60 Nights</option>
+        </select>
+        <a class="btn btn-accent" href="{safe_setup or '/setup'}">📱 Pair Android</a>
+        <button type="button" id="btnSettings">⚙ Targets</button>
+        <button type="button" id="btnExportMd">⬇ Report (.md)</button>
+        <button type="button" onclick="window.print()">🖨 Print / PDF</button>
+      </div>
+    </header>
+
+    <div class="banner-pair" id="pairBanner">
+      <div>
+        <strong>Android Phone Telemetry Not Yet Linked</strong>
+        <p>Desktop PC display-sleep, physical input &amp; late-night media history are live. Link your Android phone once (60s) to fuse in-bed phone scrolling, charger bedtime cues &amp; morning wake unlocks.</p>
+      </div>
+      <a class="btn btn-accent" href="{safe_setup or '/setup'}">Open 1-Tap Android Setup &rarr;</a>
+    </div>
+
+    <section class="kpi-grid" id="kpiGrid">
+      <div class="kpi"><span class="kpi-lbl">Sleep Habit Score</span><div class="kpi-val" id="kScore">--</div><span class="kpi-sub" id="kScoreSub">Loading...</span></div>
+      <div class="kpi"><span class="kpi-lbl">Avg Net Sleep</span><div class="kpi-val" id="kDur">--</div><span class="kpi-sub" id="kDurSub">7-night avg: --</span></div>
+      <div class="kpi"><span class="kpi-lbl">Sleep Window</span><div class="kpi-val" id="kWin" style="font-size:1.22rem;">--:-- &rarr; --:--</div><span class="kpi-sub" id="kWinSub">Circular vector mean</span></div>
+      <div class="kpi"><span class="kpi-lbl">Circadian Midpoint</span><div class="kpi-val" id="kMid">--:--</div><span class="kpi-sub" id="kMidSub">Consistency: --/100</span></div>
+      <div class="kpi"><span class="kpi-lbl">7-Night Sleep Debt</span><div class="kpi-val" id="kDebt">--</div><span class="kpi-sub" id="kDebtSub">14-night: --</span></div>
+      <div class="kpi"><span class="kpi-lbl">Late Screen Hygiene</span><div class="kpi-val" id="kMedia">--%</div><span class="kpi-sub" id="kMediaSub">Pre-sleep media nights</span></div>
+    </section>
+
+    <section class="grid-main">
+      <div class="panel">
+        <div class="panel-hdr">
+          <div class="panel-title">24h Circadian Actogram &amp; Fused Sleep Architecture (16:00 &rarr; 16:00)</div>
+          <div class="legend">
+            <span class="leg-item"><span class="swatch" style="background:#34d399"></span>Inferred Sleep</span>
+            <span class="leg-item"><span class="swatch" style="background:#38bdf8"></span>PC Physical Input</span>
+            <span class="leg-item"><span class="swatch" style="background:#fbbf24"></span>PC Active Media</span>
+            <span class="leg-item"><span class="swatch" style="background:#c084fc"></span>Android Phone Active</span>
+          </div>
+        </div>
+        <div class="hypno-wrap">
+          <div class="hypno-row hypno-hdr">
+            <div>NIGHT</div>
+            <div class="axis-ticks">
+              <span>16:00</span><span>20:00</span><span>00:00</span><span>04:00</span><span>08:00</span><span>12:00</span><span>16:00</span>
+            </div>
+            <div style="text-align:right">NET SLEEP</div>
+            <div style="text-align:right">SCORE</div>
+          </div>
+          <div id="hypnoRows"></div>
+        </div>
+      </div>
+    </section>
+
+    <section class="grid-split">
+      <div class="panel">
+        <div class="panel-hdr">
+          <div class="panel-title">Nightly Net Sleep Duration vs Target &amp; 7-Day Trend</div>
+          <span style="font-size:0.74rem;color:var(--muted);font-family:var(--mono);" id="targetBadge">Target: 8.0h</span>
+        </div>
+        <div id="durationChart" style="width:100%;min-height:220px;"></div>
+      </div>
+      <div class="panel">
+        <div class="panel-hdr">
+          <div class="panel-title">Weekday Circadian Profile (Mon &ndash; Sun)</div>
+        </div>
+        <div id="weekdayChart" style="width:100%;min-height:220px;"></div>
+      </div>
+    </section>
+
+    <section class="grid-split">
+      <div class="panel">
+        <div class="panel-hdr">
+          <div class="panel-title">Personalized Sleep Habit Report &amp; Diagnostics</div>
+        </div>
+        <ul class="insights-list" id="insightsList"></ul>
+      </div>
+      <div class="panel">
+        <div class="panel-hdr">
+          <div class="panel-title">Recent Device Telemetry Stream</div>
+          <span style="font-size:0.72rem;color:var(--muted);font-family:var(--mono);" id="eventCountLbl">0 events</span>
+        </div>
+        <div id="recentEvents" style="font-family:var(--mono);font-size:0.74rem;display:flex;flex-direction:column;gap:6px;max-height:250px;overflow-y:auto;"></div>
+      </div>
+    </section>
+
+    <section class="panel">
+      <div class="panel-hdr">
+        <div class="panel-title">Night-by-Night Fused Sleep Log <span style="font-size:0.75rem;color:var(--muted);font-weight:400;">(click any night to add optional rating/tags)</span></div>
+      </div>
+      <div style="overflow-x:auto;">
+        <table class="log-table">
+          <thead>
+            <tr>
+              <th>Night</th>
+              <th>Sleep Onset</th>
+              <th>Wake Time</th>
+              <th>Net Sleep</th>
+              <th>WASO / Awakenings</th>
+              <th>Pre-Sleep Trigger</th>
+              <th>Tags / Notes</th>
+              <th>Confidence</th>
+              <th>Score</th>
+            </tr>
+          </thead>
+          <tbody id="nightTableBody"></tbody>
+        </table>
+      </div>
+    </section>
+  </div>
+
+  <dialog id="settingsModal">
+    <h3 style="margin-bottom:12px;">Target Circadian Schedule</h3>
+    <form id="settingsForm">
+      <div class="field">
+        <label>Target Nightly Sleep (hours)</label>
+        <input type="number" step="0.25" min="4" max="12" id="inTargetHours" required>
+      </div>
+      <div class="field">
+        <label>Target Bedtime (HH:MM)</label>
+        <input type="time" id="inTargetBed" required>
+      </div>
+      <div class="field">
+        <label>Target Wake Time (HH:MM)</label>
+        <input type="time" id="inTargetWake" required>
+      </div>
+      <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:16px;">
+        <button type="button" onclick="document.getElementById('settingsModal').close()">Cancel</button>
+        <button type="submit" class="btn-accent">Save Targets</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="noteModal">
+    <h3 style="margin-bottom:6px;" id="noteModalTitle">Night Check-In</h3>
+    <p style="font-size:0.78rem;color:var(--muted);margin-bottom:12px;">Optional context tags to correlate habits with sleep score.</p>
+    <form id="noteForm">
+      <input type="hidden" id="noteDate">
+      <div class="field">
+        <label>Subjective Feel (1 = Exhausted, 5 = Peak Rested)</label>
+        <input type="number" min="1" max="5" id="noteRating" placeholder="1 - 5">
+      </div>
+      <div class="field">
+        <label>Quick Habit Tags</label>
+        <div class="tag-row" id="tagChips">
+          <span class="tag-chip" data-tag="late-caffeine">☕ Late Caffeine</span>
+          <span class="tag-chip" data-tag="workout">🏋️ Workout</span>
+          <span class="tag-chip" data-tag="late-meal">🍽 Late Meal</span>
+          <span class="tag-chip" data-tag="alcohol">🍷 Alcohol</span>
+          <span class="tag-chip" data-tag="groggy">😴 Groggy</span>
+          <span class="tag-chip" data-tag="rested">⚡ Rested</span>
+        </div>
+      </div>
+      <div class="field">
+        <label>Notes</label>
+        <textarea rows="2" id="noteText" placeholder="Optional note..."></textarea>
+      </div>
+      <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:14px;">
+        <button type="button" onclick="document.getElementById('noteModal').close()">Close</button>
+        <button type="submit" class="btn-accent">Save Note</button>
+      </div>
+    </form>
+  </dialog>
+
+  <script>
+    const urlParams = new URLSearchParams(window.location.search);
+    if (urlParams.get('token')) {{
+      localStorage.setItem('somnus_api_token', urlParams.get('token'));
+    }}
+    const API_TOKEN = localStorage.getItem('somnus_api_token') || '';
+
+    function apiHeaders() {{
+      const h = {{ 'Content-Type': 'application/json' }};
+      if (API_TOKEN) h['Authorization'] = 'Bearer ' + API_TOKEN;
+      return h;
+    }}
+
+    function fmtDur(min) {{
+      if (min == null) return '--';
+      const m = Math.max(0, Math.round(min));
+      return Math.floor(m / 60) + 'h ' + String(m % 60).padStart(2, '0') + 'm';
+    }}
+
+    function scoreClass(sc) {{
+      if (sc == null) return '';
+      return sc >= 78 ? 'sc-hi' : (sc >= 60 ? 'sc-mid' : 'sc-low');
+    }}
+
+    function modToWindowPct(mod, boundaryHour) {{
+      if (mod == null) return 0;
+      const bMin = boundaryHour * 60;
+      let rel = mod - bMin;
+      if (rel < 0) rel += 1440;
+      return Math.max(0, Math.min(100, (rel / 1440) * 100));
+    }}
+
+    let currentReport = null;
+
+    async function loadDashboard() {{
+      const days = document.getElementById('daysSelect').value || 30;
+      const [repRes, stRes] = await Promise.all([
+        fetch(`/api/v1/report?days=${{days}}`, {{ headers: apiHeaders() }}),
+        fetch('/api/v1/status', {{ headers: apiHeaders() }})
+      ]);
+      if (!repRes.ok) return;
+      const rep = await repRes.json();
+      const st = stRes.ok ? await stRes.json() : {{}};
+      currentReport = rep;
+      renderStatus(st);
+      renderKpis(rep);
+      renderHypnogram(rep);
+      renderDurationChart(rep);
+      renderWeekdayChart(rep);
+      renderInsights(rep);
+      renderRecentEvents(st);
+      renderTable(rep);
+    }}
+
+    function renderStatus(st) {{
+      const pcPill = document.getElementById('pcPill');
+      const phPill = document.getElementById('phonePill');
+      const banner = document.getElementById('pairBanner');
+      if (st.pc_live) {{
+        const stLbl = st.pc_live.display_asleep ? 'DISPLAYS ASLEEP' :
+          (st.pc_live.media_apps && st.pc_live.media_apps.length ? 'MEDIA: ' + st.pc_live.media_apps[0] : 'AWAKE');
+        pcPill.innerHTML = `<span class="dot"></span> PC: ${{stLbl}}`;
+        pcPill.className = 'pill ok';
+      }}
+      if (st.phone && st.phone.paired) {{
+        const last = st.phone.last_summary || {{}};
+        const bat = (last.payload && last.payload.battery != null) ? ` &bull; ${{last.payload.battery}}%` : '';
+        phPill.innerHTML = `<span class="dot"></span> ANDROID: LIVE${{bat}}`;
+        phPill.className = 'pill ok';
+        banner.classList.remove('visible');
+      }} else {{
+        phPill.innerHTML = '<span class="dot"></span> ANDROID: UNPAIRED';
+        phPill.className = 'pill warn';
+        banner.classList.add('visible');
+      }}
+      if (st.counts) {{
+        document.getElementById('eventCountLbl').textContent =
+          `${{st.counts.total}} events (${{st.counts.pc}} PC / ${{st.counts.phone}} Android)`;
+      }}
+    }}
+
+    function renderKpis(rep) {{
+      const s = rep.summary;
+      document.getElementById('kScore').textContent = s.avg_score != null ? `${{s.avg_score}}/100` : '--';
+      document.getElementById('kScoreSub').textContent = s.avg_score_7d != null ? `7-night score: ${{s.avg_score_7d}}/100` : 'Awaiting completed nights';
+      document.getElementById('kDur').textContent = s.avg_sleep_hhmm || '--';
+      document.getElementById('kDurSub').textContent = `7-night avg: ${{s.avg_sleep_7d_hhmm || '--'}} (target ${{rep.config.target_sleep_hours}}h)`;
+      document.getElementById('kWin').innerHTML = `${{s.avg_bedtime_hhmm || '--:--'}} &rarr; ${{s.avg_wake_hhmm || '--:--'}}`;
+      document.getElementById('kWinSub').textContent = s.bedtime_sd_minutes != null ? `Bed ±${{Math.round(s.bedtime_sd_minutes)}}m &bull; Wake ±${{Math.round(s.wake_sd_minutes || 0)}}m` : 'Circular vector mean';
+      document.getElementById('kMid').textContent = s.avg_midpoint_hhmm || '--:--';
+      const jl = s.social_jetlag_minutes != null ? ` &bull; Jetlag ${{s.social_jetlag_minutes >= 0 ? '+' : ''}}${{Math.round(s.social_jetlag_minutes)}}m` : '';
+      document.getElementById('kMidSub').textContent = `Consistency ${{s.consistency_index || '--'}}/100${{jl}}`;
+      document.getElementById('kDebt').textContent = `${{(s.sleep_debt_7d_hours || 0).toFixed(1)}}h`;
+      document.getElementById('kDebtSub').textContent = `14-night deficit: ${{(s.sleep_debt_14d_hours || 0).toFixed(1)}}h`;
+      document.getElementById('kMedia').textContent = `${{s.late_media_nights_pct || 0}}%`;
+      document.getElementById('kMediaSub').textContent = s.phone_fused_nights > 0
+        ? `Avg post-PC phone: +${{Math.round(s.avg_post_pc_phone_minutes)}}m`
+        : `${{s.post_midnight_bed_pct || 0}}% post-midnight onsets`;
+      document.getElementById('targetBadge').textContent = `Target: ${{rep.config.target_sleep_hours}}h (${{rep.config.target_bedtime}}-${{rep.config.target_wake}})`;
+    }}
+
+    function renderHypnogram(rep) {{
+      const wrap = document.getElementById('hypnoRows');
+      wrap.innerHTML = '';
+      const bHour = rep.config.day_boundary_hour || 16;
+      const [tbH, tbM] = (rep.config.target_bedtime || '00:30').split(':').map(Number);
+      const [twH, twM] = (rep.config.target_wake || '08:30').split(':').map(Number);
+      const tbPct = modToWindowPct(tbH * 60 + tbM, bHour);
+      const twPct = modToWindowPct(twH * 60 + twM, bHour);
+
+      const nights = [...(rep.nights || [])].reverse();
+      for (const n of nights) {{
+        const row = document.createElement('div');
+        row.className = 'hypno-row';
+        row.onclick = () => openNoteModal(n);
+        const cells = (n.ribbon_48 || []).map(c => `<div class="cell-${{c}}"></div>`).join('');
+        let overlay = `<div class="target-guide" style="left:${{tbPct}}%" title="Target Bedtime"></div>` +
+                      `<div class="target-guide" style="left:${{twPct}}%" title="Target Wake"></div>`;
+        if (n.sleep_start_mod != null && n.window_minutes != null && n.status !== 'away_untracked') {{
+          const left = modToWindowPct(n.sleep_start_mod, bHour);
+          const width = Math.min(100 - left, (n.window_minutes / 1440) * 100);
+          overlay += `<div class="sleep-bar" style="left:${{left}}%;width:${{Math.max(1, width)}}%"></div>`;
+        }}
+        const durTxt = n.status === 'sleeping_now' ? 'SLEEPING' :
+          (n.status === 'away_untracked' ? 'AWAY' : fmtDur(n.net_sleep_minutes));
+        const sc = n.score ? n.score.total : null;
+        const scHtml = sc != null ? `<span class="score-badge ${{scoreClass(sc)}}">${{sc}}</span>` :
+          `<span style="color:var(--muted);font-size:0.7rem;">${{n.status === 'in_progress' || n.status === 'sleeping_now' ? 'LIVE' : '--'}}</span>`;
+        row.title = `${{n.night_date}} (${{n.weekday}}): ${{n.sleep_start_hhmm}} -> ${{n.wake_hhmm}} | Net ${{durTxt}} | Trigger: ${{n.bedtime_trigger}}`;
+        row.innerHTML = `
+          <div><strong style="color:#fff">${{n.night_date.slice(5)}}</strong> <span style="color:var(--muted)">${{n.weekday}}</span></div>
+          <div class="track">${{cells}}${{overlay}}</div>
+          <div style="text-align:right;color:var(--text)">${{durTxt}}</div>
+          <div style="text-align:right">${{scHtml}}</div>
+        `;
+        wrap.appendChild(row);
+      }}
+    }}
+
+    function renderDurationChart(rep) {{
+      const el = document.getElementById('durationChart');
+      const complete = (rep.nights || []).filter(n => n.status === 'complete' && n.net_sleep_minutes != null);
+      if (!complete.length) {{
+        el.innerHTML = '<div style="color:var(--muted);font-size:0.82rem;padding:24px 0;">No completed overnight episodes in selected window.</div>';
+        return;
+      }}
+      const W = 620, H = 210, padL = 36, padR = 14, padT = 16, padB = 34;
+      const maxH = Math.max(11, rep.config.target_sleep_hours + 2.5, ...complete.map(n => n.net_sleep_minutes / 60));
+      const plotW = W - padL - padR, plotH = H - padT - padB;
+      const yOf = h => padT + plotH - (Math.min(maxH, h) / maxH) * plotH;
+      const barW = Math.max(6, Math.min(26, (plotW / complete.length) * 0.68));
+      const step = plotW / complete.length;
+
+      let grid = '';
+      for (let h = 0; h <= Math.floor(maxH); h += 2) {{
+        const y = yOf(h);
+        grid += `<line x1="${{padL}}" y1="${{y}}" x2="${{W - padR}}" y2="${{y}}" stroke="#1d3152" stroke-width="1"/>`;
+        grid += `<text x="${{padL - 6}}" y="${{y + 4}}" fill="#88a0c4" font-size="10" font-family="monospace" text-anchor="end">${{h}}h</text>`;
+      }}
+      const ty = yOf(rep.config.target_sleep_hours);
+      grid += `<line x1="${{padL}}" y1="${{ty}}" x2="${{W - padR}}" y2="${{ty}}" stroke="#38bdf8" stroke-dasharray="4 4" stroke-width="1.4"/>`;
+
+      let bars = '';
+      let pts = [];
+      complete.forEach((n, idx) => {{
+        const hrs = n.net_sleep_minutes / 60;
+        const cx = padL + idx * step + step / 2;
+        const y = yOf(hrs);
+        const color = hrs >= rep.config.target_sleep_hours - 0.5 ? '#34d399' : (hrs >= 6.0 ? '#fbbf24' : '#fb7185');
+        bars += `<rect x="${{cx - barW / 2}}" y="${{y}}" width="${{barW}}" height="${{padT + plotH - y}}" rx="3" fill="${{color}}" opacity="0.86">` +
+                `<title>${{n.night_date}} (${{n.weekday}}): ${{fmtDur(n.net_sleep_minutes)}}</title></rect>`;
+        if (complete.length <= 16 || idx % Math.ceil(complete.length / 10) === 0) {{
+          bars += `<text x="${{cx}}" y="${{H - 10}}" fill="#88a0c4" font-size="9.5" font-family="monospace" text-anchor="middle">${{n.night_date.slice(5)}}</text>`;
+        }}
+        const slice = complete.slice(Math.max(0, idx - 6), idx + 1);
+        const avg7 = slice.reduce((a, b) => a + b.net_sleep_minutes / 60, 0) / slice.length;
+        pts.push(`${{cx.toFixed(1)}},${{yOf(avg7).toFixed(1)}}`);
+      }});
+      const line = pts.length > 1 ? `<polyline fill="none" stroke="#818cf8" stroke-width="2.4" points="${{pts.join(' ')}}"/>` : '';
+      el.innerHTML = `<svg viewBox="0 0 ${{W}} ${{H}}" style="width:100%;height:auto;">${{grid}}${{bars}}${{line}}</svg>`;
+    }}
+
+    function renderWeekdayChart(rep) {{
+      const el = document.getElementById('weekdayChart');
+      const rows = (rep.summary && rep.summary.weekday_breakdown) || [];
+      if (!rows.length) {{ el.innerHTML = ''; return; }}
+      el.innerHTML = rows.map(r => {{
+        const hrs = r.avg_sleep_minutes ? (r.avg_sleep_minutes / 60) : 0;
+        const pct = Math.min(100, (hrs / 10.5) * 100);
+        const col = hrs >= (rep.config.target_sleep_hours - 0.5) ? 'var(--emerald)' : (hrs >= 6 ? 'var(--amber)' : 'var(--coral)');
+        return `
+          <div style="display:grid;grid-template-columns:42px 1fr 118px;gap:10px;align-items:center;margin-bottom:8px;font-family:var(--mono);font-size:0.75rem;">
+            <strong style="color:#fff">${{r.weekday}}</strong>
+            <div style="height:12px;background:#070d18;border-radius:999px;overflow:hidden;border:1px solid var(--border);">
+              <div style="width:${{pct}}%;height:100%;background:${{col}};border-radius:999px;"></div>
+            </div>
+            <span style="text-align:right;color:var(--muted)">${{r.avg_sleep_minutes ? fmtDur(r.avg_sleep_minutes) + ' @ ' + r.avg_bedtime_hhmm : '--'}}</span>
+          </div>`;
+      }}).join('');
+    }}
+
+    function renderInsights(rep) {{
+      const ul = document.getElementById('insightsList');
+      ul.innerHTML = (rep.insights || []).map(txt => `<li>${{txt}}</li>`).join('');
+    }}
+
+    function renderRecentEvents(st) {{
+      const box = document.getElementById('recentEvents');
+      const evs = st.recent_events || [];
+      if (!evs.length) {{
+        box.innerHTML = '<div style="color:var(--muted)">No events yet.</div>';
+        return;
+      }}
+      box.innerHTML = evs.map(e => {{
+        const badgeCol = e.source === 'phone' ? '#c084fc' : '#38bdf8';
+        const t = (e.iso_ts || '').replace('T', ' ').slice(5, 19);
+        return `<div style="display:flex;justify-content:space-between;gap:8px;padding:4px 6px;background:var(--bg-elev);border-radius:5px;">
+          <span><strong style="color:${{badgeCol}}">[${{e.source.toUpperCase()}}]</strong> ${{e.kind}} <span style="color:var(--muted)">${{e.detail || ''}}</span></span>
+          <span style="color:var(--muted)">${{t}}</span>
+        </div>`;
+      }}).join('');
+    }}
+
+    function renderTable(rep) {{
+      const tb = document.getElementById('nightTableBody');
+      const rows = [...(rep.nights || [])].reverse();
+      tb.innerHTML = rows.map(n => {{
+        const sc = n.score ? n.score.total : null;
+        const scHtml = sc != null ? `<span class="score-badge ${{scoreClass(sc)}}">${{sc}}</span>` : '--';
+        const trig = (n.bedtime_trigger || '--')
+          .replace('pc_media:', '🎬 Media: ')
+          .replace('pc_input', '⌨️ PC Input')
+          .replace('phone', '📱 Android Phone');
+        const extraPhone = n.post_pc_phone_minutes > 0 ? ` <span style="color:var(--violet)">(+${{n.post_pc_phone_minutes}}m phone)</span>` : '';
+        const note = n.note || {{}};
+        const tags = (note.tags || []).map(t => `<span style="color:var(--cyan);font-size:0.71rem;margin-right:4px;">#${{t}}</span>`).join('');
+        const stars = note.quality_rating ? `★${{note.quality_rating}}/5 ` : '';
+        return `<tr style="cursor:pointer" onclick='openNoteModal(${{JSON.stringify(n).replace(/'/g, "&#39;")}})'>
+          <td style="font-family:var(--mono)"><strong>${{n.night_date}}</strong> <span style="color:var(--muted)">${{n.weekday}}</span></td>
+          <td style="font-family:var(--mono)">${{n.sleep_start_hhmm}}</td>
+          <td style="font-family:var(--mono)">${{n.wake_hhmm}}</td>
+          <td style="font-family:var(--mono)"><strong>${{n.status === 'away_untracked' ? 'Away / Untracked' : fmtDur(n.net_sleep_minutes)}}</strong></td>
+          <td style="font-family:var(--mono)">${{n.waso_minutes}}m (${{n.awakenings}})</td>
+          <td>${{trig}}${{extraPhone}}</td>
+          <td>${{stars}}${{tags}}${{note.notes ? '<span style="color:var(--muted)">' + note.notes.slice(0, 28) + '</span>' : ''}}</td>
+          <td style="font-family:var(--mono);color:var(--muted)">${{n.sources_used.join('+') || '--'}}</td>
+          <td>${{scHtml}}</td>
+        </tr>`;
+      }}).join('');
+    }}
+
+    function openNoteModal(n) {{
+      document.getElementById('noteDate').value = n.night_date;
+      document.getElementById('noteModalTitle').textContent = `Sleep Check-In — ${{n.night_date}} (${{n.weekday}})`;
+      const note = n.note || {{}};
+      document.getElementById('noteRating').value = note.quality_rating || '';
+      document.getElementById('noteText').value = note.notes || '';
+      const active = new Set(note.tags || []);
+      document.querySelectorAll('#tagChips .tag-chip').forEach(ch => {{
+        ch.classList.toggle('active', active.has(ch.dataset.tag));
+      }});
+      document.getElementById('noteModal').showModal();
+    }}
+
+    document.querySelectorAll('#tagChips .tag-chip').forEach(ch => {{
+      ch.addEventListener('click', () => ch.classList.toggle('active'));
+    }});
+
+    document.getElementById('noteForm').addEventListener('submit', async (e) => {{
+      e.preventDefault();
+      const night_date = document.getElementById('noteDate').value;
+      const rVal = document.getElementById('noteRating').value;
+      const tags = Array.from(document.querySelectorAll('#tagChips .tag-chip.active')).map(c => c.dataset.tag);
+      const notes = document.getElementById('noteText').value;
+      await fetch('/api/v1/notes', {{
+        method: 'POST',
+        headers: apiHeaders(),
+        body: JSON.stringify({{ night_date, quality_rating: rVal ? Number(rVal) : null, tags, notes }})
+      }});
+      document.getElementById('noteModal').close();
+      loadDashboard();
+    }});
+
+    document.getElementById('btnSettings').addEventListener('click', () => {{
+      if (currentReport) {{
+        document.getElementById('inTargetHours').value = currentReport.config.target_sleep_hours;
+        document.getElementById('inTargetBed').value = currentReport.config.target_bedtime;
+        document.getElementById('inTargetWake').value = currentReport.config.target_wake;
+      }}
+      document.getElementById('settingsModal').showModal();
+    }});
+
+    document.getElementById('settingsForm').addEventListener('submit', async (e) => {{
+      e.preventDefault();
+      await fetch('/api/v1/settings', {{
+        method: 'POST',
+        headers: apiHeaders(),
+        body: JSON.stringify({{
+          target_sleep_hours: Number(document.getElementById('inTargetHours').value),
+          target_bedtime: document.getElementById('inTargetBed').value,
+          target_wake: document.getElementById('inTargetWake').value
+        }})
+      }});
+      document.getElementById('settingsModal').close();
+      loadDashboard();
+    }});
+
+    document.getElementById('btnExportMd').addEventListener('click', () => {{
+      const days = document.getElementById('daysSelect').value || 30;
+      const tok = API_TOKEN ? `&token=${{encodeURIComponent(API_TOKEN)}}` : '';
+      window.open(`/api/v1/report.md?days=${{days}}${{tok}}`, '_blank');
+    }});
+
+    document.getElementById('daysSelect').addEventListener('change', loadDashboard);
+
+    // Passive mobile PWA visibility check-in when opened on an Android device
+    if (/Android/i.test(navigator.userAgent || '') && API_TOKEN) {{
+      fetch(`/api/v1/phone/ping?token=${{encodeURIComponent(API_TOKEN)}}&e=pwa_open`, {{ method: 'POST' }}).catch(() => {{}});
+    }}
+
+    loadDashboard();
+    setInterval(() => {{ if (!document.hidden) loadDashboard(); }}, 30000);
+  </script>
+</body>
+</html>
+"""
+
+
+def render_setup_html(*, lan_base_url: str, setup_url_with_key: str, api_token: str, phone_paired: bool) -> str:
+    """Render the 1-tap Android pairing & webhook onboarding page with scannable SVG QR code."""
+    ep = build_android_endpoints(lan_base_url, api_token)
+    qr_svg = generate_qr_svg(setup_url_with_key)
+    paired_badge = (
+        '<span class="badge ok">✅ ANDROID PHONE CONNECTED & STREAMING</span>'
+        if phone_paired
+        else '<span class="badge warn">⏳ WAITING FOR FIRST ANDROID SIGNAL</span>'
+    )
+
+    return f"""<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Somnus Fuse // 1-Tap Android Passive Sensor Pairing</title>
+  <link rel="icon" type="image/svg+xml" href="/icon.svg">
+  <style>
+    :root {{
+      --bg: #060b14; --card: #0e182a; --elev: #09111f; --border: #1e3558;
+      --text: #e6eefc; --muted: #8ca4c8; --cyan: #38bdf8; --emerald: #34d399; --amber: #fbbf24;
+      --mono: 'JetBrains Mono', ui-monospace, monospace;
+    }}
+    * {{ box-sizing: border-box; margin: 0; padding: 0; }}
+    body {{ background: var(--bg); color: var(--text); font-family: system-ui, sans-serif; padding: 22px 16px 60px; line-height: 1.55; }}
+    .wrap {{ max-width: 860px; margin: 0 auto; }}
+    .card {{ background: var(--card); border: 1px solid var(--border); border-radius: 13px; padding: 20px; margin-bottom: 16px; }}
+    h1 {{ font-size: 1.35rem; margin-bottom: 6px; }}
+    h2 {{ font-size: 1.02rem; margin-bottom: 8px; color: var(--cyan); }}
+    p {{ font-size: 0.88rem; color: var(--muted); margin-bottom: 10px; }}
+    .badge {{ display: inline-block; padding: 5px 11px; border-radius: 999px; font-family: var(--mono); font-size: 0.74rem; font-weight: 700; }}
+    .badge.ok {{ background: rgba(52,211,153,0.14); color: var(--emerald); border: 1px solid rgba(52,211,153,0.45); }}
+    .badge.warn {{ background: rgba(251,191,36,0.14); color: var(--amber); border: 1px solid rgba(251,191,36,0.45); }}
+    .qr-grid {{ display: grid; grid-template-columns: 210px 1fr; gap: 20px; align-items: center; }}
+    @media (max-width: 640px) {{ .qr-grid {{ grid-template-columns: 1fr; }} }}
+    .qr-box {{ background: #fff; padding: 12px; border-radius: 12px; width: 196px; height: 196px; display: flex; align-items: center; justify-content: center; margin: 0 auto; }}
+    .qr-box svg {{ width: 100%; height: 100%; }}
+    .url-row {{ display: flex; gap: 8px; align-items: center; margin: 7px 0 12px; flex-wrap: wrap; }}
+    code.url {{
+      flex: 1; min-width: 220px; background: var(--elev); border: 1px solid var(--border);
+      padding: 8px 10px; border-radius: 7px; font-family: var(--mono); font-size: 0.74rem;
+      color: #cfe4ff; overflow-x: auto; white-space: nowrap;
+    }}
+    button, a.btn {{
+      background: rgba(56,189,248,0.15); color: var(--cyan); border: 1px solid rgba(56,189,248,0.5);
+      padding: 8px 14px; border-radius: 8px; font-weight: 700; font-size: 0.8rem; cursor: pointer;
+      text-decoration: none; display: inline-flex; align-items: center; gap: 6px;
+    }}
+    button:hover, a.btn:hover {{ background: var(--cyan); color: #050a12; }}
+    .btn-green {{ background: rgba(52,211,153,0.18); color: var(--emerald); border-color: rgba(52,211,153,0.55); }}
+    .btn-green:hover {{ background: var(--emerald); color: #050a12; }}
+    ol {{ padding-left: 20px; font-size: 0.86rem; color: var(--text); }}
+    ol li {{ margin-bottom: 6px; }}
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:16px;">
+      <div>
+        <h1>📱 Somnus Fuse — Android Zero-Touch Pairing</h1>
+        <div id="pairBadgeWrap">{paired_badge}</div>
+      </div>
+      <a class="btn" href="{html.escape(ep['mobile_pwa_url'])}">&larr; Open Sleep Dashboard</a>
+    </div>
+
+    <div class="card">
+      <div class="qr-grid">
+        <div class="qr-box">{qr_svg}</div>
+        <div>
+          <h2>Step 1 — Scan QR on Your Android Phone (Home Wi-Fi)</h2>
+          <p>Point your Android camera at this QR code (or open the URL below on Wi-Fi), then tap <strong>Verify Connection Now</strong> on your phone to confirm instant LAN reachability and silence daily pairing reminders:</p>
+          <div class="url-row">
+            <code class="url" id="uSetup">{html.escape(setup_url_with_key)}</code>
+            <button type="button" onclick="copyEl('uSetup', this)">Copy Link</button>
+          </div>
+          <div style="display:flex;flex-wrap:wrap;gap:10px;margin-top:10px;">
+            <button type="button" class="btn-green" id="btnVerify" onclick="sendTestPing()">⚡ Verify Connection Now</button>
+            <a class="btn" href="{html.escape(ep['mobile_pwa_url'])}">📲 Launch Mobile Observatory PWA</a>
+          </div>
+          <div id="verifyMsg" style="font-family:var(--mono);font-size:0.78rem;margin-top:10px;color:var(--emerald);"></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>Step 2A (Recommended) — MacroDroid Zero-Touch Passive Webhooks (Free, 0% Battery Drain)</h2>
+      <p>Install <strong>MacroDroid</strong> on Android, create 3 tiny background triggers (Screen Unlocked, Screen Off, Power Connected/Disconnected) &rarr; Action: <strong>Applications &rarr; Open Website / HTTP GET</strong>, and paste these pre-authenticated 1-tap URLs (zero headers or JSON typing required):</p>
+
+      <div style="font-size:0.78rem;font-weight:700;margin-top:8px;">1. Trigger: Screen Unlocked &rarr; HTTP GET:</div>
+      <div class="url-row">
+        <code class="url" id="uUnlock">{html.escape(ep['unlock_ping_url'])}</code>
+        <button type="button" onclick="copyEl('uUnlock', this)">Copy</button>
+      </div>
+
+      <div style="font-size:0.78rem;font-weight:700;">2. Trigger: Screen Off &rarr; HTTP GET:</div>
+      <div class="url-row">
+        <code class="url" id="uOff">{html.escape(ep['screen_off_ping_url'])}</code>
+        <button type="button" onclick="copyEl('uOff', this)">Copy</button>
+      </div>
+
+      <div style="font-size:0.78rem;font-weight:700;">3. Trigger: Power Connected / Disconnected &rarr; HTTP GET:</div>
+      <div class="url-row">
+        <code class="url" id="uChgOn">{html.escape(ep['charge_on_ping_url'])}</code>
+        <button type="button" onclick="copyEl('uChgOn', this)">Copy Plugged</button>
+      </div>
+      <div class="url-row">
+        <code class="url" id="uChgOff">{html.escape(ep['charge_off_ping_url'])}</code>
+        <button type="button" onclick="copyEl('uChgOff', this)">Copy Unplugged</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>Step 2B (Alternative) — Tasker 1-Tap Profile Import or Sleep as Android Webhook</h2>
+      <p>Using <strong>Tasker</strong>? Download and import all 3 passive screen &amp; power profiles in a single tap:</p>
+      <div style="margin-bottom:14px;">
+        <a class="btn btn-green" href="/setup/somnus-fuse.prf.xml?token={html.escape(api_token)}" download="somnus-fuse.prf.xml">⬇ Download Tasker Profile (somnus-fuse.prf.xml)</a>
+        <a class="btn" href="/setup/somnus-termux.sh?token={html.escape(api_token)}" download="somnus-termux.sh">⬇ Termux Passive Script</a>
+      </div>
+      <p>Using <strong>Sleep as Android</strong>? Open <em>Settings &rarr; Services &rarr; Webhooks</em> and paste this URL:</p>
+      <div class="url-row">
+        <code class="url" id="uSaa">{html.escape(ep['sleep_as_android_url'])}</code>
+        <button type="button" onclick="copyEl('uSaa', this)">Copy Webhook URL</button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    localStorage.setItem('somnus_api_token', {json.dumps(api_token)});
+    function copyEl(id, btn) {{
+      const txt = document.getElementById(id).textContent;
+      navigator.clipboard.writeText(txt).then(() => {{
+        const old = btn.textContent;
+        btn.textContent = '✓ Copied!';
+        setTimeout(() => btn.textContent = old, 1600);
+      }});
+    }}
+    async function sendTestPing() {{
+      const msg = document.getElementById('verifyMsg');
+      msg.textContent = 'Sending test telemetry ping...';
+      try {{
+        const r = await fetch({json.dumps(ep['test_ping_url'])}, {{ method: 'POST' }});
+        const j = await r.json();
+        if (r.ok && j.ok) {{
+          msg.textContent = '✅ Connected! Android telemetry link verified at ' + new Date().toLocaleTimeString();
+          document.getElementById('pairBadgeWrap').innerHTML = '<span class="badge ok">✅ ANDROID PHONE CONNECTED & STREAMING</span>';
+        }} else {{
+          msg.textContent = '⚠️ Error: ' + (j.error || r.status);
+        }}
+      }} catch (err) {{
+        msg.textContent = '⚠️ Network error: ' + err;
+      }}
+    }}
+  </script>
+</body>
+</html>
+"""

@@ -1,0 +1,14 @@
+[Unit]
+Description=Somnus Fuse Passive Linux PC + Android Circadian Sleep Observatory
+After=network-online.target graphical-session.target pipewire.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/somnus-fuse daemon
+Restart=always
+RestartSec=5
+Environment=PYTHONUNBUFFERED=1
+
+[Install]
+WantedBy=default.target

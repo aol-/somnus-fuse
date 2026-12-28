@@ -1,0 +1,886 @@
+"""Circadian PC + Android sensor-fusion engine, sleep habit metrics, and report builder."""
+
+from __future__ import annotations
+
+import math
+import statistics
+from datetime import date, datetime, time as dtime, timedelta
+from typing import Any
+
+from .db import SomnusDB
+
+# Per-minute slot bitflags
+PC_INPUT = 1
+PC_MEDIA = 2
+PHONE_ACTIVE = 4
+PHONE_GLANCE = 8
+PHONE_EXPLICIT_SLEEP = 16
+
+
+def parse_hhmm_to_minutes(hhmm: str, default: int = 30) -> int:
+    try:
+        parts = hhmm.strip().split(":")
+        return (int(parts[0]) % 24) * 60 + (int(parts[1]) % 60)
+    except (ValueError, IndexError, AttributeError):
+        return default
+
+
+def minutes_to_hhmm(minute_of_day: float | int | None) -> str:
+    if minute_of_day is None:
+        return "--:--"
+    m = int(round(minute_of_day)) % 1440
+    return f"{m // 60:02d}:{m % 60:02d}"
+
+
+def format_duration(minutes: float | int | None) -> str:
+    if minutes is None:
+        return "--"
+    m = max(0, int(round(minutes)))
+    return f"{m // 60}h {m % 60:02d}m"
+
+
+def circular_stats_minutes(minutes_list: list[float]) -> tuple[float | None, float | None]:
+    """Compute circular mean (0..1440) and circular standard deviation in minutes."""
+    if not minutes_list:
+        return None, None
+    sin_sum = 0.0
+    cos_sum = 0.0
+    for m in minutes_list:
+        theta = (float(m) % 1440.0) * (2.0 * math.pi / 1440.0)
+        sin_sum += math.sin(theta)
+        cos_sum += math.cos(theta)
+    n = len(minutes_list)
+    mean_angle = math.atan2(sin_sum / n, cos_sum / n)
+    if mean_angle < 0:
+        mean_angle += 2.0 * math.pi
+    mean_min = mean_angle * (1440.0 / (2.0 * math.pi))
+
+    if n < 2:
+        return round(mean_min, 1), 0.0
+    r = math.hypot(cos_sum, sin_sum) / n
+    r = min(1.0, max(1e-9, r))
+    circ_sd_rad = math.sqrt(max(0.0, -2.0 * math.log(r)))
+    circ_sd_min = circ_sd_rad * (1440.0 / (2.0 * math.pi))
+    return round(mean_min, 1), round(circ_sd_min, 1)
+
+
+def circular_diff_minutes(a_min: float, b_min: float) -> float:
+    """Signed shortest difference (a - b) on a 24h circle in [-720, +720] minutes."""
+    diff = (a_min - b_min) % 1440.0
+    if diff > 720.0:
+        diff -= 1440.0
+    return diff
+
+
+def epoch_to_minute_of_day(ts: int) -> float:
+    dt = datetime.fromtimestamp(ts).astimezone()
+    return dt.hour * 60.0 + dt.minute + dt.second / 60.0
+
+
+def _project_window_timeline(
+    win_start: int,
+    win_end: int,
+    events: list[dict[str, Any]],
+    prior_pc: dict[str, Any] | None,
+    prior_phone: dict[str, Any] | None,
+) -> tuple[list[int], list[str]]:
+    """Project PC and Phone discrete events onto 1-minute slots across [win_start, win_end)."""
+    n_slots = max(1, (win_end - win_start) // 60)
+    slots = [0] * n_slots
+    media_labels = [""] * n_slots
+
+    pc_events = [e for e in events if e["source"] == "pc"]
+    phone_events = [e for e in events if e["source"] == "phone" and e["kind"] != "phone_pair_test"]
+
+    # --- 1. Project PC intervals ---
+    pc_seq: list[dict[str, Any]] = []
+    if prior_pc is not None:
+        pc_seq.append(prior_pc)
+    pc_seq.extend(pc_events)
+
+    for idx, ev in enumerate(pc_seq):
+        kind = ev["kind"]
+        if kind in ("pc_sleep", "pc_shutdown"):
+            continue
+        seg_start = max(win_start, int(ev["ts"]))
+        next_ts = win_end
+        if idx + 1 < len(pc_seq):
+            next_ts = min(win_end, int(pc_seq[idx + 1]["ts"]))
+        else:
+            # Cap open-ended wake interval without subsequent sleep/heartbeat at 4 hours
+            next_ts = min(win_end, int(ev["ts"]) + 4 * 3600)
+        if next_ts <= seg_start:
+            continue
+        flag = PC_MEDIA if kind == "pc_media" else PC_INPUT
+        app = str(ev.get("detail", "")) if kind == "pc_media" else ""
+        s_i = max(0, (seg_start - win_start) // 60)
+        e_i = min(n_slots, (next_ts - win_start + 59) // 60)
+        for m in range(s_i, e_i):
+            slots[m] |= flag
+            if app:
+                media_labels[m] = app
+
+    # --- 2. Project Phone intervals ---
+    ph_seq: list[dict[str, Any]] = []
+    if prior_phone is not None:
+        ph_seq.append(prior_phone)
+    ph_seq.extend(phone_events)
+
+    i = 0
+    while i < len(ph_seq):
+        ev = ph_seq[i]
+        kind = ev["kind"]
+        ev_ts = int(ev["ts"])
+
+        if kind in ("phone_unlock", "phone_screen_on"):
+            # Find matching screen_off or sleep_start, capped at 45m if screen_off packet missed
+            end_ts = min(win_end, ev_ts + 45 * 60)
+            matched_off = False
+            for j in range(i + 1, len(ph_seq)):
+                nxt = ph_seq[j]
+                nxt_ts = int(nxt["ts"])
+                if nxt["kind"] in ("phone_screen_off", "phone_sleep_start"):
+                    end_ts = min(win_end, nxt_ts)
+                    matched_off = True
+                    break
+                if nxt["kind"] in ("phone_unlock", "phone_screen_on") and nxt_ts - ev_ts > 45 * 60:
+                    break
+            dur_sec = max(30, end_ts - ev_ts)
+            # Brief lock-screen check (< 90s screen_on without unlock) = glance
+            is_glance = (kind == "phone_screen_on" and matched_off and dur_sec <= 90)
+            seg_s = max(win_start, ev_ts)
+            seg_e = min(win_end, max(ev_ts + 60, end_ts))
+            if seg_e > seg_s:
+                s_i = max(0, (seg_s - win_start) // 60)
+                e_i = min(n_slots, (seg_e - win_start + 59) // 60)
+                flag = PHONE_GLANCE if is_glance else PHONE_ACTIVE
+                for m in range(s_i, e_i):
+                    slots[m] |= flag
+        elif kind in ("phone_alarm", "phone_ping", "phone_charging_on", "phone_charging_off", "phone_dnd_on", "phone_dnd_off"):
+            if win_start <= ev_ts < win_end:
+                idx_m = (ev_ts - win_start) // 60
+                flag = PHONE_ACTIVE if kind in ("phone_alarm", "phone_ping") else PHONE_GLANCE
+                slots[idx_m] |= flag
+        elif kind == "phone_sleep_start":
+            end_ts = min(win_end, ev_ts + 12 * 3600)
+            for j in range(i + 1, len(ph_seq)):
+                if ph_seq[j]["kind"] in ("phone_sleep_end", "phone_alarm"):
+                    end_ts = min(win_end, int(ph_seq[j]["ts"]))
+                    break
+            seg_s = max(win_start, ev_ts)
+            seg_e = min(win_end, end_ts)
+            if seg_e > seg_s:
+                s_i = max(0, (seg_s - win_start) // 60)
+                e_i = min(n_slots, (seg_e - win_start + 59) // 60)
+                for m in range(s_i, e_i):
+                    slots[m] |= PHONE_EXPLICIT_SLEEP
+        i += 1
+
+    return slots, media_labels
+
+
+def _compute_sleep_score(
+    *,
+    net_sleep_min: int,
+    target_sleep_min: float,
+    waso_min: int,
+    awakenings: int,
+    sleep_start_mod: float,
+    target_bedtime_mod: float,
+    post_pc_phone_min: int,
+    midpoint_deviation_min: float | None,
+) -> dict[str, int]:
+    # 1. Duration adequacy (35 pts)
+    deficit = abs(net_sleep_min - target_sleep_min)
+    if net_sleep_min >= target_sleep_min:
+        # Mild penalty only for extreme oversleep (> +2.5h)
+        over = max(0.0, net_sleep_min - target_sleep_min - 90.0)
+        dur_pts = round(max(20.0, 35.0 - over * 0.1))
+    else:
+        dur_pts = round(max(0.0, 35.0 * (1.0 - (deficit / max(180.0, target_sleep_min * 0.65)))))
+
+    # 2. Schedule alignment & circadian consistency (25 pts)
+    bed_lag = max(0.0, circular_diff_minutes(sleep_start_mod, target_bedtime_mod))
+    align_pen = min(15.0, (bed_lag / 180.0) * 12.0)
+    reg_pen = min(10.0, ((midpoint_deviation_min or 0.0) / 120.0) * 10.0)
+    cons_pts = round(max(0.0, 25.0 - align_pen - reg_pen))
+
+    # 3. Continuity / Low WASO (20 pts)
+    waso_pen = min(20.0, waso_min * 0.25 + awakenings * 2.5)
+    cont_pts = round(max(0.0, 20.0 - waso_pen))
+
+    # 4. Pre-sleep screen hygiene (20 pts)
+    late_bed_pen = min(12.0, max(0.0, bed_lag - 30.0) * 0.08)
+    phone_scroll_pen = min(10.0, max(0.0, post_pc_phone_min - 15.0) * 0.12)
+    hyg_pts = round(max(0.0, 20.0 - late_bed_pen - phone_scroll_pen))
+
+    total = max(0, min(100, dur_pts + cons_pts + cont_pts + hyg_pts))
+    return {
+        "total": total,
+        "duration_pts": dur_pts,
+        "consistency_pts": cons_pts,
+        "continuity_pts": cont_pts,
+        "hygiene_pts": hyg_pts,
+    }
+
+
+def analyze_sleep_history(
+    db: SomnusDB,
+    cfg: dict[str, Any],
+    days: int = 30,
+    now_ts: int | None = None,
+) -> dict[str, Any]:
+    """Analyze circadian windows across the last `days` nights and build full habit telemetry."""
+    now_epoch = int(now_ts if now_ts is not None else datetime.now().timestamp())
+    now_dt = datetime.fromtimestamp(now_epoch).astimezone()
+    tz = now_dt.tzinfo
+
+    boundary_hour = int(cfg.get("day_boundary_hour", 16))
+    min_sleep_min = int(cfg.get("min_sleep_gap_minutes", 180))
+    max_untracked_min = int(float(cfg.get("max_untracked_gap_hours", 14.5)) * 60)
+    target_sleep_min = float(cfg.get("target_sleep_hours", 8.0)) * 60.0
+    target_bed_mod = float(parse_hhmm_to_minutes(str(cfg.get("target_bedtime", "00:30")), 30))
+    target_wake_mod = float(parse_hhmm_to_minutes(str(cfg.get("target_wake", "08:30")), 510))
+
+    # Determine current circadian night anchor date
+    anchor_today = now_dt.date() if now_dt.hour >= boundary_hour else (now_dt.date() - timedelta(days=1))
+    start_date = anchor_today - timedelta(days=max(1, days - 1))
+
+    first_win_dt = datetime.combine(start_date, dtime(boundary_hour, 0), tzinfo=tz)
+    first_win_ts = int(first_win_dt.timestamp())
+
+    all_events = db.query_events(start_ts=first_win_ts, end_ts=now_epoch + 60)
+    if not all_events:
+        return _empty_analysis(cfg, now_epoch)
+
+    earliest_event_ts = min(int(e["ts"]) for e in all_events)
+    prior_pc_seed = db.get_last_event_before(first_win_ts, source="pc")
+    prior_phone_seed = db.get_last_event_before(first_win_ts, source="phone")
+    notes_map = db.get_night_notes()
+
+    nights: list[dict[str, Any]] = []
+
+    for offset in range(days):
+        nd = start_date + timedelta(days=offset)
+        nd_str = nd.isoformat()
+        w_start_dt = datetime.combine(nd, dtime(boundary_hour, 0), tzinfo=tz)
+        w_end_dt = w_start_dt + timedelta(days=1)
+        w_start = int(w_start_dt.timestamp())
+        w_end = int(w_end_dt.timestamp())
+
+        if w_end <= earliest_event_ts:
+            continue
+
+        in_progress = now_epoch < w_end
+        eff_end = min(w_end, now_epoch)
+        if eff_end - w_start < 120 * 60:
+            continue
+
+        win_events = [e for e in all_events if w_start <= int(e["ts"]) < eff_end]
+        prior_pc = db.get_last_event_before(w_start, source="pc") or prior_pc_seed
+        prior_phone = db.get_last_event_before(w_start, source="phone") or prior_phone_seed
+
+        slots, media_labels = _project_window_timeline(w_start, eff_end, win_events, prior_pc, prior_phone)
+        n_slots = len(slots)
+
+        has_phone_data = any(e["source"] == "phone" and e["kind"] != "phone_pair_test" for e in win_events)
+        has_pc_data = any(e["source"] == "pc" for e in win_events)
+
+        # Build 48 half-hour compact ribbon buckets for visual actogram rendering
+        ribbon_48: list[str] = []
+        for b in range(48):
+            m0 = b * 30
+            m1 = min(n_slots, m0 + 30)
+            if m0 >= n_slots:
+                ribbon_48.append("future")
+                continue
+            chunk = slots[m0:m1]
+            ph_cnt = sum(1 for v in chunk if v & PHONE_ACTIVE)
+            med_cnt = sum(1 for v in chunk if (v & PC_MEDIA) and not (v & PC_INPUT))
+            inp_cnt = sum(1 for v in chunk if v & PC_INPUT)
+            if ph_cnt >= 3 and (inp_cnt + med_cnt) >= 3:
+                ribbon_48.append("both_active")
+            elif ph_cnt >= 2:
+                ribbon_48.append("phone_active")
+            elif inp_cnt >= 3:
+                ribbon_48.append("pc_input")
+            elif med_cnt >= 3:
+                ribbon_48.append("pc_media")
+            else:
+                ribbon_48.append("quiet")
+
+        # Identify quiet runs (neither PC input/media nor sustained phone active), starting no earlier than first ever telemetry
+        obs_start_slot = 0
+        if prior_pc is None and prior_phone is None and earliest_event_ts > w_start:
+            obs_start_slot = min(n_slots, max(0, (earliest_event_ts - w_start) // 60))
+
+        active_mask = PC_INPUT | PC_MEDIA | PHONE_ACTIVE
+        quiet_runs: list[tuple[int, int]] = []
+        run_s: int | None = None
+        for m in range(obs_start_slot, n_slots):
+            is_quiet = (slots[m] & active_mask) == 0
+            if is_quiet and run_s is None:
+                run_s = m
+            elif not is_quiet and run_s is not None:
+                quiet_runs.append((run_s, m))
+                run_s = None
+        if run_s is not None:
+            quiet_runs.append((run_s, n_slots))
+
+        # Merge micro-interruptions <= 2 min
+        merged_runs: list[tuple[int, int]] = []
+        for rs, re_m in quiet_runs:
+            if merged_runs and (rs - merged_runs[-1][1]) <= 2:
+                merged_runs[-1] = (merged_runs[-1][0], re_m)
+            else:
+                merged_runs.append((rs, re_m))
+
+        # Filter candidate nocturnal blocks overlapping [20:00 .. 12:30] -> slot offsets [240 .. 1230]
+        nocturnal_start_slot = max(0, (20 - boundary_hour) * 60)  # 240 for 16:00 boundary
+        nocturnal_end_slot = min(1440, nocturnal_start_slot + 990)  # 1230 (12:30 next day)
+        deep_night_start = max(0, (24 - boundary_hour) * 60 + 30)  # 00:30 (510)
+        deep_night_end = min(1440, (24 - boundary_hour) * 60 + 390)  # 06:30 (870)
+        morning_cutoff_slot = min(1440, (24 - boundary_hour) * 60 + 360)  # 06:00 (840)
+
+        core_blocks: list[tuple[int, int]] = []
+        for rs, re_m in merged_runs:
+            dur = re_m - rs
+            overlap = min(re_m, nocturnal_end_slot) - max(rs, nocturnal_start_slot)
+            if dur >= 75 and overlap >= 60:
+                core_blocks.append((rs, re_m))
+
+        # Stitch adjacent overnight sleep blocks separated by mid-sleep WASO <= 75 min,
+        # without stitching post-wake morning away-from-desk errands once >=6h sleep has completed past 06:00.
+        episodes: list[dict[str, Any]] = []
+        for bs, be in core_blocks:
+            if episodes:
+                prev = episodes[-1]
+                gap = bs - prev["end_slot"]
+                accum_net = (prev["end_slot"] - prev["start_slot"]) - prev["waso_min"]
+                already_woke_for_day = (
+                    prev["end_slot"] >= morning_cutoff_slot
+                    and accum_net >= 360
+                    and gap >= 12
+                )
+                if gap <= 75 and not already_woke_for_day:
+                    prev["end_slot"] = be
+                    prev["waso_min"] += gap
+                    prev["awakenings"] += 1
+                    prev["segments"].append((bs, be))
+                    continue
+            episodes.append(
+                {
+                    "start_slot": bs,
+                    "end_slot": be,
+                    "waso_min": 0,
+                    "awakenings": 0,
+                    "segments": [(bs, be)],
+                }
+            )
+
+        # Pick primary overnight sleep episode: require deep-night overlap (00:30..06:30) when available
+        def _deep_overlap(ep: dict[str, Any]) -> int:
+            return max(0, min(ep["end_slot"], deep_night_end) - max(ep["start_slot"], deep_night_start))
+
+        valid_eps = [
+            ep
+            for ep in episodes
+            if ((ep["end_slot"] - ep["start_slot"]) - ep["waso_min"]) >= min_sleep_min
+            and (_deep_overlap(ep) >= 45 or (in_progress and ep["end_slot"] >= n_slots - 2))
+        ]
+        primary = max(
+            valid_eps,
+            key=lambda ep: (_deep_overlap(ep) >= 90, (ep["end_slot"] - ep["start_slot"]) - ep["waso_min"]),
+            default=None,
+        )
+
+        # Secondary daytime naps (45..210 min outside primary episode, bounded by activity on both sides)
+        naps: list[dict[str, Any]] = []
+        for rs, re_m in merged_runs:
+            dur = re_m - rs
+            if not (45 <= dur <= 210):
+                continue
+            if rs == 0 or re_m >= n_slots:
+                continue
+            if primary and not (re_m <= primary["start_slot"] - 30 or rs >= primary["end_slot"] + 30):
+                continue
+            naps.append(
+                {
+                    "start_ts": w_start + rs * 60,
+                    "end_ts": w_start + re_m * 60,
+                    "duration_min": dur,
+                    "start_hhmm": minutes_to_hhmm(epoch_to_minute_of_day(w_start + rs * 60)),
+                    "end_hhmm": minutes_to_hhmm(epoch_to_minute_of_day(w_start + re_m * 60)),
+                }
+            )
+
+        note_entry = notes_map.get(nd_str, {"quality_rating": None, "tags": [], "notes": ""})
+
+        # Determine night status
+        if primary is None:
+            nights.append(
+                {
+                    "night_date": nd_str,
+                    "weekday": nd.strftime("%a"),
+                    "is_weekend": nd.weekday() in (4, 5),  # Fri night & Sat night
+                    "status": "in_progress" if in_progress else "no_sleep_detected",
+                    "confidence": "pending" if in_progress else "low",
+                    "sources_used": (["pc"] if has_pc_data else []) + (["phone"] if has_phone_data else []),
+                    "sleep_start_ts": None,
+                    "wake_ts": None,
+                    "sleep_start_hhmm": "--:--",
+                    "wake_hhmm": "--:--",
+                    "sleep_start_mod": None,
+                    "wake_mod": None,
+                    "midpoint_mod": None,
+                    "midpoint_hhmm": "--:--",
+                    "window_minutes": None,
+                    "net_sleep_minutes": None,
+                    "waso_minutes": 0,
+                    "awakenings": 0,
+                    "glances": 0,
+                    "post_pc_phone_minutes": 0,
+                    "morning_phone_linger_minutes": 0,
+                    "bedtime_trigger": "none",
+                    "last_media_app": "",
+                    "late_pc_minutes": 0,
+                    "naps": naps,
+                    "score": None,
+                    "ribbon_48": ribbon_48,
+                    "note": note_entry,
+                }
+            )
+            continue
+
+        s_slot = primary["start_slot"]
+        e_slot = primary["end_slot"]
+        window_min = e_slot - s_slot
+        waso_min = primary["waso_min"]
+        net_sleep_min = max(0, window_min - waso_min)
+
+        # If night is still currently asleep right up to `now_epoch`, keep status = in_progress
+        currently_sleeping = in_progress and (e_slot >= n_slots - 2)
+        untracked_away = (not has_phone_data) and (net_sleep_min > max_untracked_min or s_slot == 0)
+
+        if currently_sleeping:
+            status = "sleeping_now"
+        elif untracked_away:
+            status = "away_untracked"
+        else:
+            status = "complete"
+
+        sleep_start_ts = w_start + s_slot * 60
+        wake_ts = w_start + e_slot * 60
+        sleep_mod = epoch_to_minute_of_day(sleep_start_ts)
+        wake_mod = epoch_to_minute_of_day(wake_ts)
+        mid_ts = sleep_start_ts + (window_min * 30)
+        mid_mod = epoch_to_minute_of_day(mid_ts)
+
+        # Pre-sleep attribution: look back from s_slot
+        last_pc_slot: int | None = None
+        last_pc_was_media = False
+        last_media_app = ""
+        last_phone_slot: int | None = None
+        for m in range(s_slot - 1, -1, -1):
+            if last_pc_slot is None and (slots[m] & (PC_INPUT | PC_MEDIA)):
+                last_pc_slot = m
+                if (slots[m] & PC_MEDIA) and not (slots[m] & PC_INPUT):
+                    last_pc_was_media = True
+                if media_labels[m]:
+                    last_media_app = media_labels[m]
+            if last_phone_slot is None and (slots[m] & PHONE_ACTIVE):
+                last_phone_slot = m
+            if last_pc_slot is not None and last_phone_slot is not None:
+                break
+
+        # Look slightly earlier (within 30m before PC sleep) for media app attribution
+        if not last_media_app and last_pc_slot is not None:
+            for m in range(last_pc_slot, max(-1, last_pc_slot - 30), -1):
+                if media_labels[m]:
+                    last_media_app = media_labels[m]
+                    break
+
+        post_pc_phone_min = 0
+        if last_phone_slot is not None and last_pc_slot is not None and last_phone_slot > last_pc_slot:
+            post_pc_phone_min = last_phone_slot - last_pc_slot
+
+        if last_phone_slot is not None and (last_pc_slot is None or last_phone_slot > last_pc_slot + 3):
+            bedtime_trigger = "phone"
+        elif last_pc_was_media or last_media_app:
+            bedtime_trigger = f"pc_media:{last_media_app or 'Media'}"
+        else:
+            bedtime_trigger = "pc_input"
+
+        # Morning phone linger before first PC wake
+        first_phone_wake_slot: int | None = None
+        first_pc_wake_slot: int | None = None
+        for m in range(e_slot, min(n_slots, e_slot + 240)):
+            if first_phone_wake_slot is None and (slots[m] & PHONE_ACTIVE):
+                first_phone_wake_slot = m
+            if first_pc_wake_slot is None and (slots[m] & (PC_INPUT | PC_MEDIA)):
+                first_pc_wake_slot = m
+            if first_phone_wake_slot is not None and first_pc_wake_slot is not None:
+                break
+
+        morning_linger_min = 0
+        if (
+            first_phone_wake_slot is not None
+            and first_pc_wake_slot is not None
+            and first_pc_wake_slot > first_phone_wake_slot
+        ):
+            morning_linger_min = first_pc_wake_slot - first_phone_wake_slot
+
+        # Count nocturnal micro-glances inside [s_slot, e_slot)
+        glances = sum(1 for m in range(s_slot, e_slot) if (slots[m] & PHONE_GLANCE) and not (slots[m] & active_mask))
+
+        # Late-night screen minutes between 00:00 and sleep_start (if sleep_start > midnight)
+        midnight_slot = (24 - boundary_hour) * 60  # 480 for 16:00 boundary
+        late_screen_min = 0
+        if s_slot > midnight_slot:
+            late_screen_min = sum(
+                1 for m in range(midnight_slot, s_slot) if (slots[m] & (PC_INPUT | PC_MEDIA | PHONE_ACTIVE))
+            )
+
+        confidence = "high" if (has_pc_data and has_phone_data) else ("medium" if status == "complete" else "low")
+
+        nights.append(
+            {
+                "night_date": nd_str,
+                "weekday": nd.strftime("%a"),
+                "is_weekend": nd.weekday() in (4, 5),
+                "status": status,
+                "confidence": confidence,
+                "sources_used": (["pc"] if has_pc_data else []) + (["phone"] if has_phone_data else []),
+                "sleep_start_ts": sleep_start_ts,
+                "wake_ts": wake_ts,
+                "sleep_start_hhmm": minutes_to_hhmm(sleep_mod),
+                "wake_hhmm": minutes_to_hhmm(wake_mod),
+                "sleep_start_mod": round(sleep_mod, 1),
+                "wake_mod": round(wake_mod, 1),
+                "midpoint_mod": round(mid_mod, 1),
+                "midpoint_hhmm": minutes_to_hhmm(mid_mod),
+                "window_minutes": window_min,
+                "net_sleep_minutes": net_sleep_min,
+                "waso_minutes": waso_min,
+                "awakenings": primary["awakenings"],
+                "glances": glances,
+                "post_pc_phone_minutes": post_pc_phone_min,
+                "morning_phone_linger_minutes": morning_linger_min,
+                "bedtime_trigger": bedtime_trigger,
+                "last_media_app": last_media_app,
+                "late_pc_minutes": late_screen_min,
+                "naps": naps,
+                "score": None,  # Populated once circular mean midpoint is computed
+                "ribbon_48": ribbon_48,
+                "note": note_entry,
+            }
+        )
+
+    complete_nights = [n for n in nights if n["status"] == "complete" and n["net_sleep_minutes"] is not None]
+
+    # Compute overall midpoint circular mean so individual nights get midpoint regularity deviation
+    midpoints = [float(n["midpoint_mod"]) for n in complete_nights if n["midpoint_mod"] is not None]
+    mean_mid_mod, sd_mid_mod = circular_stats_minutes(midpoints)
+
+    for n in complete_nights:
+        mid_dev = abs(circular_diff_minutes(float(n["midpoint_mod"]), mean_mid_mod)) if mean_mid_mod is not None else 0.0
+        n["score"] = _compute_sleep_score(
+            net_sleep_min=int(n["net_sleep_minutes"]),
+            target_sleep_min=target_sleep_min,
+            waso_min=int(n["waso_minutes"]),
+            awakenings=int(n["awakenings"]),
+            sleep_start_mod=float(n["sleep_start_mod"]),
+            target_bedtime_mod=target_bed_mod,
+            post_pc_phone_min=int(n["post_pc_phone_minutes"]),
+            midpoint_deviation_min=mid_dev,
+        )
+
+    summary = _build_summary_metrics(complete_nights, nights, target_sleep_min, target_bed_mod, target_wake_mod)
+    insights = _generate_habit_insights(summary, complete_nights, nights, db)
+
+    return {
+        "generated_at": now_epoch,
+        "generated_iso": now_dt.isoformat(timespec="seconds"),
+        "config": {
+            "target_sleep_hours": cfg.get("target_sleep_hours", 8.0),
+            "target_bedtime": cfg.get("target_bedtime", "00:30"),
+            "target_wake": cfg.get("target_wake", "08:30"),
+            "day_boundary_hour": boundary_hour,
+        },
+        "summary": summary,
+        "insights": insights,
+        "nights": nights,
+    }
+
+
+def _empty_analysis(cfg: dict[str, Any], now_epoch: int) -> dict[str, Any]:
+    return {
+        "generated_at": now_epoch,
+        "generated_iso": datetime.fromtimestamp(now_epoch).astimezone().isoformat(timespec="seconds"),
+        "config": {
+            "target_sleep_hours": cfg.get("target_sleep_hours", 8.0),
+            "target_bedtime": cfg.get("target_bedtime", "00:30"),
+            "target_wake": cfg.get("target_wake", "08:30"),
+            "day_boundary_hour": int(cfg.get("day_boundary_hour", 16)),
+        },
+        "summary": {
+            "completed_nights_count": 0,
+            "avg_sleep_minutes": None,
+            "avg_sleep_hhmm": "--",
+            "avg_sleep_7d_minutes": None,
+            "avg_bedtime_hhmm": "--:--",
+            "bedtime_sd_minutes": None,
+            "avg_wake_hhmm": "--:--",
+            "wake_sd_minutes": None,
+            "avg_midpoint_hhmm": "--:--",
+            "social_jetlag_minutes": None,
+            "sleep_debt_7d_hours": 0.0,
+            "sleep_debt_14d_hours": 0.0,
+            "avg_score": None,
+            "avg_score_7d": None,
+            "consistency_index": None,
+            "late_media_nights_pct": 0,
+            "post_midnight_bed_pct": 0,
+            "avg_post_pc_phone_minutes": 0,
+            "phone_fused_nights": 0,
+            "weekday_breakdown": [],
+        },
+        "insights": ["No telemetry events recorded yet. Run `somnus-fuse backfill` or pair your Android phone."],
+        "nights": [],
+    }
+
+
+def _build_summary_metrics(
+    complete: list[dict[str, Any]],
+    all_nights: list[dict[str, Any]],
+    target_sleep_min: float,
+    target_bed_mod: float,
+    target_wake_mod: float,
+) -> dict[str, Any]:
+    if not complete:
+        return _empty_analysis({}, int(datetime.now().timestamp()))["summary"]
+
+    recent_7 = complete[-7:]
+    recent_14 = complete[-14:]
+
+    durations = [int(n["net_sleep_minutes"]) for n in complete]
+    dur_7 = [int(n["net_sleep_minutes"]) for n in recent_7]
+    avg_dur = round(statistics.mean(durations), 1)
+    avg_dur_7 = round(statistics.mean(dur_7), 1) if dur_7 else None
+
+    bed_mods = [float(n["sleep_start_mod"]) for n in complete if n["sleep_start_mod"] is not None]
+    wake_mods = [float(n["wake_mod"]) for n in complete if n["wake_mod"] is not None]
+    mid_mods = [float(n["midpoint_mod"]) for n in complete if n["midpoint_mod"] is not None]
+
+    mean_bed, sd_bed = circular_stats_minutes(bed_mods)
+    mean_wake, sd_wake = circular_stats_minutes(wake_mods)
+    mean_mid, sd_mid = circular_stats_minutes(mid_mods)
+
+    # Social jetlag: difference between weekend (Fri/Sat night) and weekday sleep midpoint
+    wkend_mids = [float(n["midpoint_mod"]) for n in complete if n["is_weekend"] and n["midpoint_mod"] is not None]
+    wkday_mids = [float(n["midpoint_mod"]) for n in complete if not n["is_weekend"] and n["midpoint_mod"] is not None]
+    social_jetlag: float | None = None
+    if wkend_mids and wkday_mids:
+        m_we, _ = circular_stats_minutes(wkend_mids)
+        m_wd, _ = circular_stats_minutes(wkday_mids)
+        if m_we is not None and m_wd is not None:
+            social_jetlag = round(circular_diff_minutes(m_we, m_wd), 1)
+
+    # Rolling sleep debt (positive = deficit hours owed; 0.0 floor if net surplus)
+    debt_7_min = sum(target_sleep_min - int(n["net_sleep_minutes"]) for n in recent_7)
+    debt_14_min = sum(target_sleep_min - int(n["net_sleep_minutes"]) for n in recent_14)
+
+    scores = [int(n["score"]["total"]) for n in complete if n.get("score")]
+    scores_7 = [int(n["score"]["total"]) for n in recent_7 if n.get("score")]
+
+    # Consistency index (0..100 from midpoint circular SD; 0m SD = 100, >=150m SD = 25)
+    consistency_idx = round(max(15.0, min(100.0, 100.0 - (sd_mid or 0.0) * 0.45)))
+
+    late_media_cnt = sum(1 for n in complete if str(n.get("bedtime_trigger", "")).startswith("pc_media:"))
+    # Post-midnight bedtime: sleep_start_mod in [00:15 .. 11:00) -> [15 .. 660)
+    post_mid_cnt = sum(1 for n in complete if n["sleep_start_mod"] is not None and 15 <= float(n["sleep_start_mod"]) < 660)
+
+    phone_nights = [n for n in complete if "phone" in n.get("sources_used", [])]
+    avg_post_pc_phone = (
+        round(statistics.mean(int(n["post_pc_phone_minutes"]) for n in phone_nights), 1) if phone_nights else 0.0
+    )
+
+    best_night = max(complete, key=lambda n: int(n["score"]["total"]) if n.get("score") else 0)
+    worst_night = min(complete, key=lambda n: int(n["score"]["total"]) if n.get("score") else 100)
+
+    # Weekday breakdown (Mon..Sun)
+    wd_order = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+    wd_rows: list[dict[str, Any]] = []
+    for wd in wd_order:
+        bucket = [n for n in complete if n["weekday"] == wd]
+        if not bucket:
+            wd_rows.append({"weekday": wd, "count": 0, "avg_sleep_minutes": None, "avg_bedtime_hhmm": "--:--", "avg_score": None})
+            continue
+        b_bed, _ = circular_stats_minutes([float(x["sleep_start_mod"]) for x in bucket])
+        wd_rows.append(
+            {
+                "weekday": wd,
+                "count": len(bucket),
+                "avg_sleep_minutes": round(statistics.mean(int(x["net_sleep_minutes"]) for x in bucket), 1),
+                "avg_bedtime_hhmm": minutes_to_hhmm(b_bed),
+                "avg_score": round(statistics.mean(int(x["score"]["total"]) for x in bucket if x.get("score"))),
+            }
+        )
+
+    return {
+        "completed_nights_count": len(complete),
+        "total_windows_count": len(all_nights),
+        "avg_sleep_minutes": avg_dur,
+        "avg_sleep_hhmm": format_duration(avg_dur),
+        "avg_sleep_7d_minutes": avg_dur_7,
+        "avg_sleep_7d_hhmm": format_duration(avg_dur_7),
+        "avg_bedtime_mod": mean_bed,
+        "avg_bedtime_hhmm": minutes_to_hhmm(mean_bed),
+        "bedtime_sd_minutes": sd_bed,
+        "avg_wake_mod": mean_wake,
+        "avg_wake_hhmm": minutes_to_hhmm(mean_wake),
+        "wake_sd_minutes": sd_wake,
+        "avg_midpoint_mod": mean_mid,
+        "avg_midpoint_hhmm": minutes_to_hhmm(mean_mid),
+        "midpoint_sd_minutes": sd_mid,
+        "social_jetlag_minutes": social_jetlag,
+        "sleep_debt_7d_hours": round(max(0.0, debt_7_min / 60.0), 2),
+        "net_balance_7d_hours": round(-debt_7_min / 60.0, 2),
+        "sleep_debt_14d_hours": round(max(0.0, debt_14_min / 60.0), 2),
+        "avg_score": round(statistics.mean(scores)) if scores else None,
+        "avg_score_7d": round(statistics.mean(scores_7)) if scores_7 else None,
+        "consistency_index": consistency_idx,
+        "late_media_nights_pct": round(100.0 * late_media_cnt / len(complete)),
+        "post_midnight_bed_pct": round(100.0 * post_mid_cnt / len(complete)),
+        "avg_post_pc_phone_minutes": avg_post_pc_phone,
+        "phone_fused_nights": len(phone_nights),
+        "best_night": {"date": best_night["night_date"], "score": best_night["score"]["total"], "sleep": format_duration(best_night["net_sleep_minutes"])},
+        "worst_night": {"date": worst_night["night_date"], "score": worst_night["score"]["total"], "sleep": format_duration(worst_night["net_sleep_minutes"])},
+        "weekday_breakdown": wd_rows,
+    }
+
+
+def _generate_habit_insights(
+    summary: dict[str, Any],
+    complete: list[dict[str, Any]],
+    all_nights: list[dict[str, Any]],
+    db: SomnusDB,
+) -> list[str]:
+    insights: list[str] = []
+    if not complete:
+        return ["Collecting initial telemetry — complete at least one overnight cycle to unlock circadian habit insights."]
+
+    avg_7 = summary.get("avg_sleep_7d_minutes") or summary.get("avg_sleep_minutes") or 0
+    debt_7 = summary.get("sleep_debt_7d_hours", 0.0)
+    if debt_7 >= 3.5:
+        insights.append(
+            f"Rolling 7-night sleep debt is {debt_7:.1f}h (7-day average {format_duration(avg_7)} vs target). "
+            "Advancing lights-out by 35–45 minutes over the next 4 nights clears most of this deficit without oversleeping wake anchors."
+        )
+    elif debt_7 <= 0.8:
+        insights.append(
+            f"Duration target is well met: 7-night average is {format_duration(avg_7)} with minimal sleep debt ({debt_7:.1f}h)."
+        )
+
+    bed_sd = summary.get("bedtime_sd_minutes") or 0.0
+    wake_sd = summary.get("wake_sd_minutes") or 0.0
+    if bed_sd >= 75:
+        insights.append(
+            f"High bedtime variability (±{int(round(bed_sd))}m circular SD around {summary['avg_bedtime_hhmm']}). "
+            "Locking morning wake within a ±30m window stabilizes circadian phase faster than forcing early bedtimes."
+        )
+    elif bed_sd <= 40:
+        insights.append(
+            f"Strong bedtime regularity: sleep onset clusters tightly around {summary['avg_bedtime_hhmm']} (±{int(round(bed_sd))}m)."
+        )
+
+    jetlag = summary.get("social_jetlag_minutes")
+    if jetlag is not None and abs(jetlag) >= 60:
+        direction = "later" if jetlag > 0 else "earlier"
+        insights.append(
+            f"Social jetlag detected: weekend sleep midpoint shifts {abs(int(round(jetlag)))}m {direction} than weeknights, "
+            "creating Monday circadian drag."
+        )
+
+    media_pct = summary.get("late_media_nights_pct", 0)
+    if media_pct >= 25:
+        # Find top late-night media app
+        apps: dict[str, int] = {}
+        for n in complete:
+            app = n.get("last_media_app") or ""
+            if app:
+                apps[app] = apps.get(app, 0) + 1
+        top_app = max(apps, key=apps.get) if apps else "media playback"
+        insights.append(
+            f"{media_pct}% of tracked nights had active PC media ({top_app}) right before sleep onset. "
+            "Enabling a scheduled playback cutoff or sleep timer prevents passive late-night drift."
+        )
+
+    phone_paired = bool(db.get_meta("phone_paired_at"))
+    if not phone_paired:
+        # Highlight tonight's exact example if PC displays are currently asleep!
+        insights.append(
+            "PC telemetry is backfilled & live, while Android phone telemetry is not yet paired — post-PC in-bed phone scrolling "
+            "and pre-desk morning phone wakeups will fuse automatically once you complete the 60-second /setup Android webhook link."
+        )
+    elif summary.get("avg_post_pc_phone_minutes", 0) >= 25:
+        insights.append(
+            f"In-bed phone hand-off gap averages +{int(round(summary['avg_post_pc_phone_minutes']))}m of phone screen activity "
+            "after your PC displays enter deep sleep."
+        )
+
+    return insights
+
+
+def render_markdown_report(analysis: dict[str, Any]) -> str:
+    """Render a clean, portable Markdown sleep habits report."""
+    s = analysis["summary"]
+    cfg = analysis["config"]
+    lines: list[str] = [
+        "# Somnus Fuse — Sleep Habits & Circadian Telemetry Report",
+        "",
+        f"- **Generated:** `{analysis['generated_iso']}`",
+        f"- **Tracked Completed Nights:** `{s['completed_nights_count']}` (Phone-fused: `{s['phone_fused_nights']}`)",
+        f"- **Target Schedule:** `{cfg['target_sleep_hours']}h` (`{cfg['target_bedtime']}` → `{cfg['target_wake']}`)",
+        "",
+        "## Executive KPI Summary",
+        "",
+        "| Metric | All Tracked | Last 7 Nights | Notes |",
+        "| :--- | :--- | :--- | :--- |",
+        f"| **Average Net Sleep** | **{s.get('avg_sleep_hhmm', '--')}** | **{s.get('avg_sleep_7d_hhmm', '--')}** | Target `{cfg['target_sleep_hours']}h` |",
+        f"| **Sleep Habit Score** | **{s.get('avg_score', '--')}/100** | **{s.get('avg_score_7d', '--')}/100** | Duration + Regularity + Continuity + Hygiene |",
+        f"| **Mean Bedtime** | `{s.get('avg_bedtime_hhmm', '--:--')}` | — | Circular SD `±{int(round(s['bedtime_sd_minutes'])) if s.get('bedtime_sd_minutes') is not None else '--'}m` |",
+        f"| **Mean Wake Time** | `{s.get('avg_wake_hhmm', '--:--')}` | — | Circular SD `±{int(round(s['wake_sd_minutes'])) if s.get('wake_sd_minutes') is not None else '--'}m` |",
+        f"| **Circadian Midpoint** | `{s.get('avg_midpoint_hhmm', '--:--')}` | — | Consistency Index `{s.get('consistency_index', '--')}/100` |",
+        f"| **Rolling Sleep Debt** | `{s.get('sleep_debt_14d_hours', 0):.1f}h` (14d) | `{s.get('sleep_debt_7d_hours', 0):.1f}h` (7d) | Cumulative deficit vs target |",
+        f"| **Social Jetlag** | `{int(round(s['social_jetlag_minutes'])) if s.get('social_jetlag_minutes') is not None else 0:+d}m` | — | Weekend vs Weekday midpoint shift |",
+        f"| **Late-Night PC Media** | `{s.get('late_media_nights_pct', 0)}%` of nights | — | Active video/audio immediately pre-sleep |",
+        "",
+        "## Personalized Circadian & Habit Diagnostics",
+        "",
+    ]
+    for item in analysis.get("insights", []):
+        lines.append(f"- {item}")
+
+    lines.extend(
+        [
+            "",
+            "## Night-by-Night Sleep Log (Most Recent 14 Nights)",
+            "",
+            "| Night | Day | Sleep Onset | Wake Time | Net Sleep | WASO | Pre-Sleep Trigger | Score | Confidence |",
+            "| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |",
+        ]
+    )
+    complete_recent = [n for n in analysis.get("nights", []) if n["status"] in ("complete", "sleeping_now")][-14:]
+    for n in reversed(complete_recent):
+        sc = f"{n['score']['total']}" if n.get("score") else ("LIVE" if n["status"] == "sleeping_now" else "--")
+        trig = str(n.get("bedtime_trigger", "")).replace("pc_media:", "Media: ").replace("pc_input", "PC Input").replace("phone", "Android Phone")
+        if n.get("post_pc_phone_minutes", 0) > 0:
+            trig += f" (+{n['post_pc_phone_minutes']}m phone)"
+        lines.append(
+            f"| `{n['night_date']}` | {n['weekday']} | `{n['sleep_start_hhmm']}` | `{n['wake_hhmm']}` | "
+            f"**{format_duration(n['net_sleep_minutes'])}** | `{n['waso_minutes']}m` | {trig} | **{sc}** | `{n['confidence']}` |"
+        )
+
+    lines.append("")
+    return "\n".join(lines)
