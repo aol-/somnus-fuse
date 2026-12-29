@@ -160,6 +160,37 @@ class TestSomnusFuse(unittest.TestCase):
             self.assertEqual(night["wake_hhmm"], "06:32")
             self.assertAlmostEqual(night["net_sleep_minutes"], 384, delta=3)
 
+    def test_backdated_idle_sleep_supersedes_countdown_heartbeat(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            db = SomnusDB(Path(tmp) / "countdown.db")
+            t_wake = int(datetime.fromisoformat("2026-12-28T22:12:17-05:00").timestamp())
+            t_brave = int(datetime.fromisoformat("2026-12-28T22:19:34-05:00").timestamp())
+            t_poll_mid = int(datetime.fromisoformat("2026-12-28T23:06:03-05:00").timestamp())
+            t_sleep_eff = int(datetime.fromisoformat("2026-12-28T23:04:02-05:00").timestamp())
+            t_sleep_off = int(datetime.fromisoformat("2026-12-28T23:09:03-05:00").timestamp())
+            t_morning = int(datetime.fromisoformat("2026-12-29T07:06:17-05:00").timestamp())
+            t_now = int(datetime.fromisoformat("2026-12-29T10:44:00-05:00").timestamp())
+
+            db.insert_event(ts=t_wake, source="pc", kind="pc_wake", detail="keyboard")
+            db.insert_event(ts=t_brave, source="pc", kind="pc_media", detail="Brave")
+            # Live poll happened during 5m countdown at 23:06:03 before displays slept at 23:09:03
+            db.insert_event(ts=t_poll_mid, source="pc", kind="pc_media", detail="Chrome")
+            db.insert_event(
+                ts=t_sleep_eff,
+                source="pc",
+                kind="pc_sleep",
+                detail="idle_timeout",
+                payload={"display_off_ts": t_sleep_off, "idle_timeout_sec": 301},
+            )
+            db.insert_event(ts=t_morning, source="pc", kind="pc_wake", detail="keyboard")
+
+            analysis = analyze_sleep_history(db, dict(DEFAULT_CONFIG), days=2, now_ts=t_now)
+            night = [n for n in analysis["nights"] if n["night_date"] == "2026-12-28"][0]
+            self.assertEqual(night["status"], "complete")
+            self.assertEqual(night["sleep_start_hhmm"], "23:05")
+            self.assertEqual(night["wake_hhmm"], "07:06")
+            self.assertAlmostEqual(night["net_sleep_minutes"], 481, delta=3)
+
     def test_http_api_and_pairing_notifier(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             db = SomnusDB(Path(tmp) / "srv.db")

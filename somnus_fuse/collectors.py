@@ -269,37 +269,14 @@ def _run_quick(cmd: list[str], timeout: float = 2.0) -> str:
         return ""
 
 
+BROWSER_MEDIA_LABELS = {"Brave", "Chrome", "Chromium", "Firefox"}
+
+
 def detect_active_media_apps() -> list[str]:
-    """Detect active media playback apps via PipeWire pw-dump and session MPRIS."""
+    """Detect active media playback apps via session MPRIS and non-browser PipeWire streams."""
     apps: list[str] = []
 
-    # 1. PipeWire running audio output streams
-    pw_out = _run_quick(["pw-dump"], timeout=2.0)
-    if pw_out:
-        try:
-            nodes = json.loads(pw_out)
-            if isinstance(nodes, list):
-                for obj in nodes:
-                    info = obj.get("info") if isinstance(obj, dict) else None
-                    if not isinstance(info, dict):
-                        continue
-                    props = info.get("props") if isinstance(info.get("props"), dict) else {}
-                    media_class = str(props.get("media.class", ""))
-                    state = str(info.get("state", "")).lower()
-                    if "Stream/Output/Audio" in media_class and state == "running":
-                        raw_name = (
-                            str(props.get("application.name", ""))
-                            or str(props.get("node.name", ""))
-                            or str(props.get("application.process.binary", ""))
-                        )
-                        if raw_name:
-                            label = sanitize_media_app(raw_name)
-                            if label not in apps:
-                                apps.append(label)
-        except json.JSONDecodeError:
-            pass
-
-    # 2. MPRIS Playing check via gdbus
+    # 1. MPRIS Playing check via gdbus (authoritative for browsers and desktop players)
     names_out = _run_quick(
         [
             "gdbus",
@@ -337,6 +314,32 @@ def detect_active_media_apps() -> list[str]:
                 label = sanitize_media_app("MPRIS " + bus.replace("org.mpris.MediaPlayer2.", ""))
                 if label not in apps:
                     apps.append(label)
+
+    # 2. PipeWire running audio output streams for native players/games (skip silent browser WebAudio nodes)
+    pw_out = _run_quick(["pw-dump"], timeout=2.0)
+    if pw_out:
+        try:
+            nodes = json.loads(pw_out)
+            if isinstance(nodes, list):
+                for obj in nodes:
+                    info = obj.get("info") if isinstance(obj, dict) else None
+                    if not isinstance(info, dict):
+                        continue
+                    props = info.get("props") if isinstance(info.get("props"), dict) else {}
+                    media_class = str(props.get("media.class", ""))
+                    state = str(info.get("state", "")).lower()
+                    if "Stream/Output/Audio" in media_class and state == "running":
+                        raw_name = (
+                            str(props.get("application.name", ""))
+                            or str(props.get("node.name", ""))
+                            or str(props.get("application.process.binary", ""))
+                        )
+                        if raw_name:
+                            label = sanitize_media_app(raw_name)
+                            if label not in BROWSER_MEDIA_LABELS and label not in apps:
+                                apps.append(label)
+        except json.JSONDecodeError:
+            pass
 
     return apps
 
@@ -444,7 +447,8 @@ class LivePCMonitor:
         idle_ms = probe["idle_ms"]
         media_apps = probe["media_apps"]
 
-        if asleep or (idle_ms is not None and idle_ms >= 300_000 and not media_apps):
+        has_hw_sleep_stamp = probe["source"] == "yuup-display-sleep-state"
+        if asleep or (not has_hw_sleep_stamp and idle_ms is not None and idle_ms >= 300_000 and not media_apps):
             curr = "asleep"
         elif media_apps and (idle_ms is not None and idle_ms >= 120_000):
             curr = "media"
@@ -459,7 +463,7 @@ class LivePCMonitor:
                 source="pc",
                 kind="pc_sleep",
                 detail=detail,
-                payload={"probe_source": probe["source"], "idle_ms": idle_ms},
+                payload={"probe_source": probe["source"], "idle_ms": idle_ms, "display_off_ts": now},
                 dedup_window_sec=15,
             )
             self.last_heartbeat_ts = now

@@ -93,10 +93,33 @@ def _project_window_timeline(
     phone_events = [e for e in events if e["source"] == "phone" and e["kind"] != "phone_pair_test"]
 
     # --- 1. Project PC intervals ---
-    pc_seq: list[dict[str, Any]] = []
+    raw_pc_seq: list[dict[str, Any]] = []
     if prior_pc is not None:
-        pc_seq.append(prior_pc)
-    pc_seq.extend(pc_events)
+        raw_pc_seq.append(prior_pc)
+    raw_pc_seq.extend(pc_events)
+
+    # Drop any live poll heartbeats (pc_active/pc_media) caught inside an idle-timeout countdown
+    # window (sleep_ts < heartbeat_ts <= display_off_ts) before a backdated pc_sleep event.
+    sleep_countdown_windows: list[tuple[int, int]] = []
+    for ev in raw_pc_seq:
+        if ev["kind"] == "pc_sleep":
+            off_ts = int((ev.get("payload") or {}).get("display_off_ts") or 0)
+            s_ts = int(ev["ts"])
+            if off_ts > s_ts:
+                sleep_countdown_windows.append((s_ts, off_ts))
+            else:
+                # Even without explicit display_off_ts on legacy rows, idle_timeout backdates ~300s
+                if ev.get("detail") == "idle_timeout":
+                    sleep_countdown_windows.append((s_ts, s_ts + 330))
+
+    pc_seq = [
+        ev
+        for ev in raw_pc_seq
+        if not (
+            ev["kind"] in ("pc_active", "pc_media")
+            and any(ws < int(ev["ts"]) <= we for ws, we in sleep_countdown_windows)
+        )
+    ]
 
     for idx, ev in enumerate(pc_seq):
         kind = ev["kind"]
@@ -105,7 +128,14 @@ def _project_window_timeline(
         seg_start = max(win_start, int(ev["ts"]))
         next_ts = win_end
         if idx + 1 < len(pc_seq):
-            next_ts = min(win_end, int(pc_seq[idx + 1]["ts"]))
+            nxt = pc_seq[idx + 1]
+            nxt_ts = int(nxt["ts"])
+            # If the next logged event is a physical display wake >20m after a periodic heartbeat,
+            # the displays must have slept shortly after the heartbeat rather than staying awake for hours.
+            if kind in ("pc_active", "pc_media") and nxt["kind"] in ("pc_wake", "pc_boot") and (nxt_ts - int(ev["ts"])) > 1200:
+                next_ts = min(win_end, int(ev["ts"]) + 600)
+            else:
+                next_ts = min(win_end, nxt_ts)
         else:
             # Cap open-ended wake interval without subsequent sleep/heartbeat at 4 hours
             next_ts = min(win_end, int(ev["ts"]) + 4 * 3600)

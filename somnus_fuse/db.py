@@ -100,7 +100,8 @@ class SomnusDB:
         ts_int = int(round(ts if ts is not None else datetime.now().timestamp()))
         iso = local_iso(ts_int)
         fp = fingerprint or make_fingerprint(ts_int, source, kind, detail, bucket_sec=max(1, dedup_window_sec))
-        payload_str = json.dumps(payload or {}, separators=(",", ":"), sort_keys=True)
+        payload_dict = payload or {}
+        payload_str = json.dumps(payload_dict, separators=(",", ":"), sort_keys=True)
         with self._lock:
             conn = self._connect()
             try:
@@ -111,6 +112,13 @@ class SomnusDB:
                     """,
                     (ts_int, iso, source, kind, detail[:240], payload_str, fp),
                 )
+                if kind == "pc_sleep":
+                    off_ts = int(payload_dict.get("display_off_ts") or 0)
+                    if off_ts > ts_int:
+                        conn.execute(
+                            "DELETE FROM events WHERE source = 'pc' AND kind IN ('pc_active', 'pc_media') AND ts > ? AND ts <= ?",
+                            (ts_int, off_ts),
+                        )
                 conn.commit()
                 return cur.rowcount > 0
             finally:
@@ -129,7 +137,8 @@ class SomnusDB:
                     source = str(r["source"])
                     kind = str(r["kind"])
                     detail = str(r.get("detail", ""))[:240]
-                    payload_str = json.dumps(r.get("payload") or {}, separators=(",", ":"), sort_keys=True)
+                    payload_dict = r.get("payload") or {}
+                    payload_str = json.dumps(payload_dict, separators=(",", ":"), sort_keys=True)
                     fp = r.get("fingerprint") or make_fingerprint(ts_int, source, kind, detail, bucket_sec=2)
                     cur = conn.execute(
                         """
@@ -140,6 +149,13 @@ class SomnusDB:
                     )
                     if cur.rowcount > 0:
                         inserted += 1
+                    if kind == "pc_sleep":
+                        off_ts = int(payload_dict.get("display_off_ts") or 0)
+                        if off_ts > ts_int:
+                            conn.execute(
+                                "DELETE FROM events WHERE source = 'pc' AND kind IN ('pc_active', 'pc_media') AND ts > ? AND ts <= ?",
+                                (ts_int, off_ts),
+                            )
                 conn.commit()
             finally:
                 conn.close()
