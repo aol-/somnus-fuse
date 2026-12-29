@@ -14,38 +14,61 @@ import android.os.Build;
 import android.os.IBinder;
 
 /**
- * Persistent zero-touch foreground sensor watching screen unlock/on/off and charger transitions.
+ * Persistent bedside foreground sensor watching screen/power broadcasts PLUS 1-minute actigraphy, lux, & cough DSP.
  */
 public final class SomnusSensorService extends Service {
     public static final String CHANNEL_ID = "somnus_passive_sensor";
     public static final int NOTIF_ID = 8940;
+    public static final String EXTRA_FROM_UI = "from_ui";
 
     private BroadcastReceiver stateReceiver;
+    private BedsideEpochSampler epochSampler;
+    private boolean microphoneTypePromoted = false;
 
-    public static void startSafe(Context ctx) {
+    public static void startSafe(Context ctx, boolean fromVisibleUi) {
         try {
             Intent svc = new Intent(ctx.getApplicationContext(), SomnusSensorService.class);
+            svc.putExtra(EXTRA_FROM_UI, fromVisibleUi);
             ctx.getApplicationContext().startForegroundService(svc);
         } catch (Throwable ignored) {
         }
+    }
+
+    public static void startSafe(Context ctx) {
+        startSafe(ctx, false);
     }
 
     @Override
     public void onCreate() {
         super.onCreate();
         ensureChannel();
-        promoteForeground("All 5 passive sleep & power sensors armed");
+        promoteForeground("Actigraphy + sleep sensors armed", false);
         registerPassiveReceivers();
+        epochSampler = new BedsideEpochSampler(this, () ->
+            updateNotificationText(buildLiveSubtitle())
+        );
+        epochSampler.start();
     }
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
-        promoteForeground(SomnusStore.getLastStatus(this));
+        boolean fromUi = intent != null && intent.getBooleanExtra(EXTRA_FROM_UI, false);
+        boolean canPromoteMic = (fromUi || microphoneTypePromoted)
+            && BedsideEpochSampler.hasMicPermission(this)
+            && SomnusStore.isCoughMicEnabled(this);
+        promoteForeground(buildLiveSubtitle(), canPromoteMic);
+        if (epochSampler != null) {
+            epochSampler.syncMicState();
+        }
         return START_STICKY;
     }
 
     @Override
     public void onDestroy() {
+        if (epochSampler != null) {
+            epochSampler.stop();
+            epochSampler = null;
+        }
         if (stateReceiver != null) {
             try {
                 unregisterReceiver(stateReceiver);
@@ -61,15 +84,20 @@ public final class SomnusSensorService extends Service {
         return null;
     }
 
+    private String buildLiveSubtitle() {
+        String mic = (epochSampler != null && epochSampler.isMicRunning()) ? "Cough DSP ON" : "Actigraphy ON";
+        return mic + " • " + SomnusStore.getLastStatus(this);
+    }
+
     private void ensureChannel() {
         NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
         if (nm == null) return;
         NotificationChannel ch = new NotificationChannel(
             CHANNEL_ID,
-            "Somnus Passive Sleep Sensor",
+            "Somnus Passive Sleep & Cough Sensor",
             NotificationManager.IMPORTANCE_LOW
         );
-        ch.setDescription("Silent background listener for screen unlock, screen off, and bedtime charging");
+        ch.setDescription("Silent bedside actigraphy, lux, and local in-RAM cough-burst telemetry");
         ch.setShowBadge(false);
         nm.createNotificationChannel(ch);
     }
@@ -83,7 +111,7 @@ public final class SomnusSensorService extends Service {
             PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
         );
         return new Notification.Builder(this, CHANNEL_ID)
-            .setContentTitle("Somnus Fuse • Passive Sleep Sensor")
+            .setContentTitle("Somnus Fuse • Bedside Sleep & Cough Sensor")
             .setContentText(subtitle)
             .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
             .setContentIntent(pi)
@@ -92,15 +120,30 @@ public final class SomnusSensorService extends Service {
             .build();
     }
 
-    private void promoteForeground(String subtitle) {
+    private void promoteForeground(String subtitle, boolean withMicType) {
         Notification n = buildNotification(subtitle);
         try {
             if (Build.VERSION.SDK_INT >= 34) {
-                startForeground(NOTIF_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
+                int fgsType = ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE;
+                if (withMicType) {
+                    fgsType |= ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE;
+                }
+                startForeground(NOTIF_ID, n, fgsType);
+                if (withMicType) {
+                    microphoneTypePromoted = true;
+                }
             } else {
                 startForeground(NOTIF_ID, n);
+                microphoneTypePromoted = withMicType;
             }
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            // Fallback to SPECIAL_USE only if OS declines MICROPHONE promotion from background
+            if (Build.VERSION.SDK_INT >= 34) {
+                try {
+                    startForeground(NOTIF_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
+                } catch (Throwable ignored) {
+                }
+            }
         }
     }
 
@@ -147,7 +190,7 @@ public final class SomnusSensorService extends Service {
                 }
                 if (ev != null) {
                     SomnusStore.recordAndSendAsync(context, ev, () ->
-                        updateNotificationText(SomnusStore.getLastStatus(context))
+                        updateNotificationText(buildLiveSubtitle())
                     );
                 }
             }

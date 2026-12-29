@@ -257,6 +257,41 @@ class TestSomnusFuse(unittest.TestCase):
                 httpd.shutdown()
                 httpd.server_close()
 
+    def test_granular_biometric_cough_and_actigraphy_stages(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            db = SomnusDB(Path(tmp) / "flu.db")
+            t_wake_eve = int(datetime.fromisoformat("2026-12-28T20:00:00-05:00").timestamp())
+            t_bed = int(datetime.fromisoformat("2026-12-28T23:00:00-05:00").timestamp())
+            t_morn = int(datetime.fromisoformat("2026-12-29T07:00:00-05:00").timestamp())
+            t_now = int(datetime.fromisoformat("2026-12-29T11:00:00-05:00").timestamp())
+
+            db.insert_event(ts=t_wake_eve, source="pc", kind="pc_wake", detail="keyboard")
+            db.insert_event(ts=t_bed, source="pc", kind="pc_sleep", detail="manual_sleep")
+            db.insert_event(ts=t_morn, source="pc", kind="pc_wake", detail="keyboard")
+
+            # Feed 480 1-minute bedside epochs: 180m coughing fit + 60m restless + 240m deep stillness
+            epochs = []
+            for i in range(480):
+                mts = t_bed + i * 60
+                if i < 180:
+                    epochs.append({"minute_ts": mts, "cough_count": 3, "motion_mg": 38.0, "motion_peaks": 2, "disturbed_sec": 18, "ambient_lux": 0.5})
+                elif i < 240:
+                    epochs.append({"minute_ts": mts, "cough_count": 0, "motion_mg": 32.0, "motion_peaks": 2, "disturbed_sec": 4, "ambient_lux": 0.5})
+                else:
+                    epochs.append({"minute_ts": mts, "cough_count": 0, "motion_mg": 4.0, "motion_peaks": 0, "disturbed_sec": 0, "ambient_lux": 0.2})
+            db.upsert_minute_epochs(epochs)
+
+            analysis = analyze_sleep_history(db, dict(DEFAULT_CONFIG), days=2, now_ts=t_now)
+            night = [n for n in analysis["nights"] if n["night_date"] == "2026-12-28"][0]
+            g = night["granular"]
+            self.assertTrue(g["has_biometrics"])
+            self.assertEqual(g["cough_total"], 540)
+            self.assertEqual(g["stage_minutes"]["awake_cough"], 180)
+            self.assertGreaterEqual(g["stage_minutes"]["deep_stillness"], 220)
+            # Net sleep must subtract the 180m coughing disruption (480 - 180 = 300m = 5h 00m, NOT 8h 00m!)
+            self.assertAlmostEqual(night["net_sleep_minutes"], 300, delta=5)
+            self.assertAlmostEqual(night["sleep_efficiency_pct"], 62.5, delta=2.0)
+
 
 if __name__ == "__main__":
     unittest.main()

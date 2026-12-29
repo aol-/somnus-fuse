@@ -31,10 +31,27 @@ CREATE INDEX IF NOT EXISTS idx_events_source_ts ON events(source, ts);
 CREATE TABLE IF NOT EXISTS night_notes (
     night_date TEXT PRIMARY KEY,
     quality_rating INTEGER,
+    manual_sleep_minutes INTEGER,
     tags_json TEXT NOT NULL DEFAULT '[]',
     notes TEXT NOT NULL DEFAULT '',
     updated_at INTEGER NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS minute_epochs (
+    minute_ts INTEGER PRIMARY KEY,
+    source TEXT NOT NULL DEFAULT 'phone',
+    motion_mg REAL NOT NULL DEFAULT 0.0,
+    motion_peaks INTEGER NOT NULL DEFAULT 0,
+    cough_count INTEGER NOT NULL DEFAULT 0,
+    quiet_db REAL NOT NULL DEFAULT -65.0,
+    peak_db REAL NOT NULL DEFAULT -60.0,
+    disturbed_sec INTEGER NOT NULL DEFAULT 0,
+    ambient_lux REAL NOT NULL DEFAULT -1.0,
+    screen_on INTEGER NOT NULL DEFAULT 0,
+    charging INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE INDEX IF NOT EXISTS idx_minute_epochs_ts ON minute_epochs(minute_ts);
 
 CREATE TABLE IF NOT EXISTS meta (
     key TEXT PRIMARY KEY,
@@ -78,6 +95,10 @@ class SomnusDB:
             conn = self._connect()
             try:
                 conn.executescript(SCHEMA_SQL)
+                try:
+                    conn.execute("ALTER TABLE night_notes ADD COLUMN manual_sleep_minutes INTEGER;")
+                except sqlite3.OperationalError:
+                    pass
                 conn.commit()
             finally:
                 conn.close()
@@ -285,10 +306,96 @@ class SomnusDB:
             finally:
                 conn.close()
 
+    def upsert_minute_epochs(self, epochs: list[dict[str, Any]]) -> int:
+        if not epochs:
+            return 0
+        count = 0
+        with self._lock:
+            conn = self._connect()
+            try:
+                for ep in epochs:
+                    raw_ts = int(float(ep.get("minute_ts") or ep.get("ts") or datetime.now().timestamp()))
+                    m_ts = (raw_ts // 60) * 60
+                    source = str(ep.get("source") or "phone")[:24]
+                    motion_mg = max(0.0, float(ep.get("motion_mg") or 0.0))
+                    motion_peaks = max(0, int(ep.get("motion_peaks") or 0))
+                    cough_count = max(0, int(ep.get("cough_count") or 0))
+                    quiet_db = float(ep.get("quiet_db") if ep.get("quiet_db") is not None else -65.0)
+                    peak_db = float(ep.get("peak_db") if ep.get("peak_db") is not None else quiet_db)
+                    disturbed_sec = max(0, min(60, int(ep.get("disturbed_sec") or 0)))
+                    ambient_lux = float(ep.get("ambient_lux") if ep.get("ambient_lux") is not None else -1.0)
+                    screen_on = 1 if ep.get("screen_on") else 0
+                    charging = 1 if ep.get("charging") else 0
+                    conn.execute(
+                        """
+                        INSERT INTO minute_epochs (
+                            minute_ts, source, motion_mg, motion_peaks, cough_count,
+                            quiet_db, peak_db, disturbed_sec, ambient_lux, screen_on, charging
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        ON CONFLICT(minute_ts) DO UPDATE SET
+                            motion_mg = MAX(minute_epochs.motion_mg, excluded.motion_mg),
+                            motion_peaks = MAX(minute_epochs.motion_peaks, excluded.motion_peaks),
+                            cough_count = MAX(minute_epochs.cough_count, excluded.cough_count),
+                            quiet_db = excluded.quiet_db,
+                            peak_db = MAX(minute_epochs.peak_db, excluded.peak_db),
+                            disturbed_sec = MAX(minute_epochs.disturbed_sec, excluded.disturbed_sec),
+                            ambient_lux = CASE WHEN excluded.ambient_lux >= 0 THEN excluded.ambient_lux ELSE minute_epochs.ambient_lux END,
+                            screen_on = MAX(minute_epochs.screen_on, excluded.screen_on),
+                            charging = MAX(minute_epochs.charging, excluded.charging)
+                        """,
+                        (
+                            m_ts,
+                            source,
+                            round(motion_mg, 2),
+                            motion_peaks,
+                            cough_count,
+                            round(quiet_db, 1),
+                            round(peak_db, 1),
+                            disturbed_sec,
+                            round(ambient_lux, 2),
+                            screen_on,
+                            charging,
+                        ),
+                    )
+                    count += 1
+                conn.commit()
+            finally:
+                conn.close()
+        return count
+
+    def query_minute_epochs(self, start_ts: int, end_ts: int) -> dict[int, dict[str, Any]]:
+        s_m = (int(start_ts) // 60) * 60
+        e_m = ((int(end_ts) + 59) // 60) * 60
+        with self._lock:
+            conn = self._connect()
+            try:
+                rows = conn.execute(
+                    """
+                    SELECT minute_ts, source, motion_mg, motion_peaks, cough_count,
+                           quiet_db, peak_db, disturbed_sec, ambient_lux, screen_on, charging
+                    FROM minute_epochs
+                    WHERE minute_ts >= ? AND minute_ts <= ?
+                    ORDER BY minute_ts ASC
+                    """,
+                    (s_m, e_m),
+                ).fetchall()
+                return {int(r["minute_ts"]): dict(r) for r in rows}
+            finally:
+                conn.close()
+
+    def epoch_count(self) -> int:
+        with self._lock:
+            conn = self._connect()
+            try:
+                return int(conn.execute("SELECT COUNT(*) AS c FROM minute_epochs").fetchone()["c"])
+            finally:
+                conn.close()
+
     def upsert_night_note(
         self,
         night_date: str,
         quality_rating: int | None = None,
+        manual_sleep_minutes: int | None = -1,
         tags: list[str] | None = None,
         notes: str | None = None,
     ) -> dict[str, Any]:
@@ -297,6 +404,12 @@ class SomnusDB:
         q = quality_rating if quality_rating is not None else existing.get("quality_rating")
         if q is not None:
             q = max(1, min(5, int(q)))
+        if manual_sleep_minutes == -1:
+            m_sleep = existing.get("manual_sleep_minutes")
+        elif manual_sleep_minutes is None:
+            m_sleep = None
+        else:
+            m_sleep = max(0, min(1440, int(manual_sleep_minutes)))
         t = tags if tags is not None else existing.get("tags", [])
         n = (notes if notes is not None else existing.get("notes", ""))[:1000]
         with self._lock:
@@ -304,26 +417,36 @@ class SomnusDB:
             try:
                 conn.execute(
                     """
-                    INSERT INTO night_notes (night_date, quality_rating, tags_json, notes, updated_at)
-                    VALUES (?, ?, ?, ?, ?)
+                    INSERT INTO night_notes (night_date, quality_rating, manual_sleep_minutes, tags_json, notes, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?)
                     ON CONFLICT(night_date) DO UPDATE SET
                         quality_rating = excluded.quality_rating,
+                        manual_sleep_minutes = excluded.manual_sleep_minutes,
                         tags_json = excluded.tags_json,
                         notes = excluded.notes,
                         updated_at = excluded.updated_at
                     """,
-                    (night_date, q, json.dumps(t), n, now_ts),
+                    (night_date, q, m_sleep, json.dumps(t), n, now_ts),
                 )
                 conn.commit()
             finally:
                 conn.close()
-        return {"night_date": night_date, "quality_rating": q, "tags": t, "notes": n, "updated_at": now_ts}
+        return {
+            "night_date": night_date,
+            "quality_rating": q,
+            "manual_sleep_minutes": m_sleep,
+            "tags": t,
+            "notes": n,
+            "updated_at": now_ts,
+        }
 
     def get_night_notes(self) -> dict[str, dict[str, Any]]:
         with self._lock:
             conn = self._connect()
             try:
-                rows = conn.execute("SELECT night_date, quality_rating, tags_json, notes, updated_at FROM night_notes").fetchall()
+                rows = conn.execute(
+                    "SELECT night_date, quality_rating, manual_sleep_minutes, tags_json, notes, updated_at FROM night_notes"
+                ).fetchall()
                 out: dict[str, dict[str, Any]] = {}
                 for r in rows:
                     try:
@@ -333,6 +456,7 @@ class SomnusDB:
                     out[r["night_date"]] = {
                         "night_date": r["night_date"],
                         "quality_rating": r["quality_rating"],
+                        "manual_sleep_minutes": r["manual_sleep_minutes"],
                         "tags": tags,
                         "notes": r["notes"],
                         "updated_at": r["updated_at"],

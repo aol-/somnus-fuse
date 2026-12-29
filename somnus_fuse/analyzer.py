@@ -254,6 +254,193 @@ def _compute_sleep_score(
     }
 
 
+def _classify_night_granular(
+    *,
+    w_start: int,
+    n_slots: int,
+    s_slot: int,
+    e_slot: int,
+    slots: list[int],
+    epoch_map: dict[int, dict[str, Any]],
+    note_entry: dict[str, Any],
+) -> dict[str, Any]:
+    """Classify 1-minute epochs into 6 granular sleep/respiratory/actigraphy stages."""
+    active_mask = PC_INPUT | PC_MEDIA | PHONE_ACTIVE
+    slot_ep: list[dict[str, Any] | None] = [epoch_map.get(w_start + m * 60) for m in range(n_slots)]
+
+    raw_stage = ["unverified_quiet"] * n_slots
+    for m in range(n_slots):
+        ep = slot_ep[m]
+        if (slots[m] & active_mask) != 0 or (ep is not None and int(ep.get("screen_on") or 0) >= 1):
+            raw_stage[m] = "awake_device"
+            continue
+        if ep is None:
+            raw_stage[m] = "unverified_quiet"
+            continue
+        coughs = int(ep.get("cough_count") or 0)
+        motion = float(ep.get("motion_mg") or 0.0)
+        peaks = int(ep.get("motion_peaks") or 0)
+        dist_sec = int(ep.get("disturbed_sec") or 0)
+        lux = float(ep.get("ambient_lux") if ep.get("ambient_lux") is not None else -1.0)
+        prev_cough = int((slot_ep[m - 1] or {}).get("cough_count") or 0) if m > 0 else 0
+        next_cough = int((slot_ep[m + 1] or {}).get("cough_count") or 0) if m + 1 < n_slots else 0
+
+        if coughs >= 2 or (coughs == 1 and (motion >= 16.0 or dist_sec >= 6 or prev_cough >= 1 or next_cough >= 1)):
+            raw_stage[m] = "awake_cough"
+        elif peaks >= 2 or motion >= 28.0 or coughs == 1 or dist_sec >= 12 or lux >= 8.0 or (slots[m] & PHONE_GLANCE):
+            raw_stage[m] = "restless"
+        else:
+            raw_stage[m] = "light_sleep"
+
+    # Promote sustained >= 12-minute ultra-still dark quiet stretches to 'deep_stillness'
+    run_start: int | None = None
+    for m in range(n_slots + 1):
+        ep = slot_ep[m] if m < n_slots else None
+        is_ultra_still = (
+            m < n_slots
+            and raw_stage[m] == "light_sleep"
+            and ep is not None
+            and float(ep.get("motion_mg") or 0.0) < 12.0
+            and int(ep.get("motion_peaks") or 0) == 0
+            and int(ep.get("disturbed_sec") or 0) <= 3
+            and float(ep.get("ambient_lux") if ep.get("ambient_lux") is not None else -1.0) < 3.0
+        )
+        if is_ultra_still and run_start is None:
+            run_start = m
+        elif not is_ultra_still and run_start is not None:
+            if m - run_start >= 12:
+                for k in range(run_start, m):
+                    raw_stage[k] = "deep_stillness"
+            run_start = None
+
+    win_len = max(1, e_slot - s_slot)
+    covered_slots = sum(1 for m in range(s_slot, e_slot) if slot_ep[m] is not None)
+    coverage_pct = round(100.0 * covered_slots / win_len, 1)
+    has_biometrics = covered_slots >= 5
+
+    stage_counts = {
+        "deep_stillness": 0,
+        "light_sleep": 0,
+        "restless": 0,
+        "awake_cough": 0,
+        "awake_device": 0,
+        "unverified_quiet": 0,
+    }
+    cough_total = 0
+    motion_vals: list[float] = []
+    quiet_dbs: list[float] = []
+    dark_slots = 0
+    lux_slots = 0
+    high_motion_awake_min = 0
+
+    for m in range(s_slot, e_slot):
+        st = raw_stage[m]
+        stage_counts[st] = stage_counts.get(st, 0) + 1
+        ep = slot_ep[m]
+        if ep is not None:
+            cough_total += int(ep.get("cough_count") or 0)
+            mot = float(ep.get("motion_mg") or 0.0)
+            motion_vals.append(mot)
+            if st == "restless" and mot >= 45.0:
+                high_motion_awake_min += 1
+            qdb = float(ep.get("quiet_db") if ep.get("quiet_db") is not None else -65.0)
+            if qdb > -95.0:
+                quiet_dbs.append(qdb)
+            lux = float(ep.get("ambient_lux") if ep.get("ambient_lux") is not None else -1.0)
+            if lux >= 0.0:
+                lux_slots += 1
+                if lux < 3.0:
+                    dark_slots += 1
+
+    # Cluster coughing fits across [s_slot, e_slot) separated by <= 10 min
+    cough_episodes: list[dict[str, Any]] = []
+    for m in range(s_slot, e_slot):
+        ep = slot_ep[m]
+        c = int((ep or {}).get("cough_count") or 0)
+        if c <= 0:
+            continue
+        if cough_episodes and (m - cough_episodes[-1]["_end_m"]) <= 10:
+            cough_episodes[-1]["_end_m"] = m
+            cough_episodes[-1]["coughs"] += c
+        else:
+            cough_episodes.append({"_start_m": m, "_end_m": m, "coughs": c})
+
+    formatted_bouts: list[dict[str, Any]] = []
+    for b in cough_episodes:
+        st_ts = w_start + b["_start_m"] * 60
+        en_ts = w_start + (b["_end_m"] + 1) * 60
+        formatted_bouts.append(
+            {
+                "start_hhmm": minutes_to_hhmm(epoch_to_minute_of_day(st_ts)),
+                "end_hhmm": minutes_to_hhmm(epoch_to_minute_of_day(en_ts)),
+                "duration_min": (b["_end_m"] - b["_start_m"]) + 1,
+                "coughs": b["coughs"],
+            }
+        )
+
+    # Build 5-minute hypnogram bins across [max(0, s_slot - 30) .. min(n_slots, e_slot + 30)]
+    h_start = max(0, (max(0, s_slot - 30) // 5) * 5)
+    h_end = min(n_slots, ((min(n_slots, e_slot + 30) + 4) // 5) * 5)
+    hypno_bins: list[dict[str, Any]] = []
+    stage_priority = ["awake_cough", "awake_device", "restless", "deep_stillness", "light_sleep", "unverified_quiet"]
+    for b0 in range(h_start, h_end, 5):
+        b1 = min(n_slots, b0 + 5)
+        sub_st = raw_stage[b0:b1]
+        sub_ep = [slot_ep[k] for k in range(b0, b1) if slot_ep[k] is not None]
+        # Pick representative stage: disruption wins if present, else majority
+        if "awake_cough" in sub_st:
+            dom = "awake_cough"
+        elif sub_st.count("awake_device") >= 2:
+            dom = "awake_device"
+        elif sub_st.count("restless") >= 2:
+            dom = "restless"
+        else:
+            dom = max(set(sub_st), key=lambda x: (sub_st.count(x), -stage_priority.index(x)))
+        c_sum = sum(int(e.get("cough_count") or 0) for e in sub_ep)
+        m_avg = round(sum(float(e.get("motion_mg") or 0.0) for e in sub_ep) / len(sub_ep), 1) if sub_ep else 0.0
+        p_db = round(max((float(e.get("peak_db") or -65.0) for e in sub_ep), default=-65.0), 1)
+        lux_v = round(max((float(e.get("ambient_lux") or -1.0) for e in sub_ep), default=-1.0), 1)
+        hypno_bins.append(
+            {
+                "hhmm": minutes_to_hhmm(epoch_to_minute_of_day(w_start + b0 * 60)),
+                "stage": dom,
+                "coughs": c_sum,
+                "motion_mg": m_avg,
+                "peak_db": p_db,
+                "lux": lux_v,
+            }
+        )
+
+    coughs_per_hr = round(cough_total / max(0.5, win_len / 60.0), 1)
+    disrupted_min = stage_counts["awake_cough"] + stage_counts["awake_device"] + high_motion_awake_min
+    restless_pct = round(
+        100.0 * (stage_counts["awake_cough"] + stage_counts["restless"] + stage_counts["awake_device"]) / win_len,
+        1,
+    )
+
+    has_symptom_override = (
+        note_entry.get("manual_sleep_minutes") is not None
+        or any(t in ("influenza", "flu", "illness", "coughing", "coughing-insomnia", "insomnia") for t in (note_entry.get("tags") or []))
+    )
+
+    return {
+        "has_biometrics": has_biometrics,
+        "epoch_coverage_pct": coverage_pct,
+        "has_symptom_override": has_symptom_override,
+        "stage_minutes": stage_counts,
+        "biometric_disrupted_minutes": disrupted_min,
+        "cough_total": cough_total,
+        "coughs_per_hour": coughs_per_hr,
+        "cough_bouts": formatted_bouts,
+        "avg_motion_mg": round(statistics.mean(motion_vals), 1) if motion_vals else None,
+        "noise_floor_db": round(statistics.median(quiet_dbs), 1) if quiet_dbs else None,
+        "dark_room_pct": round(100.0 * dark_slots / lux_slots, 1) if lux_slots > 0 else None,
+        "restless_index_pct": restless_pct if has_biometrics else None,
+        "raw_stage_by_slot": raw_stage,
+        "hypnogram_5m": hypno_bins,
+    }
+
+
 def analyze_sleep_history(
     db: SomnusDB,
     cfg: dict[str, Any],
@@ -287,6 +474,7 @@ def analyze_sleep_history(
     prior_pc_seed = db.get_last_event_before(first_win_ts, source="pc")
     prior_phone_seed = db.get_last_event_before(first_win_ts, source="phone")
     notes_map = db.get_night_notes()
+    epoch_map = db.query_minute_epochs(first_win_ts, now_epoch + 60)
 
     nights: list[dict[str, Any]] = []
 
@@ -444,7 +632,7 @@ def analyze_sleep_history(
                 }
             )
 
-        note_entry = notes_map.get(nd_str, {"quality_rating": None, "tags": [], "notes": ""})
+        note_entry = notes_map.get(nd_str, {"quality_rating": None, "manual_sleep_minutes": None, "tags": [], "notes": ""})
 
         # Determine night status
         if primary is None:
@@ -455,6 +643,7 @@ def analyze_sleep_history(
                     "is_weekend": nd.weekday() in (4, 5),  # Fri night & Sat night
                     "status": "in_progress" if in_progress else "no_sleep_detected",
                     "confidence": "pending" if in_progress else "low",
+                    "sensor_tier": "pending",
                     "sources_used": (["pc"] if has_pc_data else []) + (["phone"] if has_phone_data else []),
                     "sleep_start_ts": None,
                     "wake_ts": None,
@@ -466,6 +655,7 @@ def analyze_sleep_history(
                     "midpoint_hhmm": "--:--",
                     "window_minutes": None,
                     "net_sleep_minutes": None,
+                    "sleep_efficiency_pct": None,
                     "waso_minutes": 0,
                     "awakenings": 0,
                     "glances": 0,
@@ -477,6 +667,7 @@ def analyze_sleep_history(
                     "naps": naps,
                     "score": None,
                     "ribbon_48": ribbon_48,
+                    "granular": None,
                     "note": note_entry,
                 }
             )
@@ -486,7 +677,59 @@ def analyze_sleep_history(
         e_slot = primary["end_slot"]
         window_min = e_slot - s_slot
         waso_min = primary["waso_min"]
+        awk_count = primary["awakenings"]
+
+        gran = _classify_night_granular(
+            w_start=w_start,
+            n_slots=n_slots,
+            s_slot=s_slot,
+            e_slot=e_slot,
+            slots=slots,
+            epoch_map=epoch_map,
+            note_entry=note_entry,
+        )
+        raw_stage_by_slot = gran.pop("raw_stage_by_slot")
+
+        if gran["has_biometrics"]:
+            # Incorporate real bedside cough & high-motion disruptions into WASO
+            waso_min = max(waso_min, int(gran["biometric_disrupted_minutes"]))
+            awk_count = max(awk_count, len(gran["cough_bouts"]))
+
         net_sleep_min = max(0, window_min - waso_min)
+
+        # Apply explicit user ground-truth sleep duration override (e.g. flu/coughing night before sensor install)
+        manual_override_min = note_entry.get("manual_sleep_minutes")
+        if manual_override_min is not None:
+            net_sleep_min = max(0, min(window_min, int(manual_override_min)))
+            waso_min = max(waso_min, window_min - net_sleep_min)
+
+        efficiency_pct = round(100.0 * net_sleep_min / max(1, window_min), 1)
+
+        # Upgrade 48-slot ribbon inside [s_slot, e_slot) with granular biometric/cough/unverified stages
+        for b in range(48):
+            m0 = b * 30
+            m1 = min(n_slots, m0 + 30)
+            if m0 >= n_slots or m1 <= s_slot or m0 >= e_slot:
+                continue
+            ov_s = max(m0, s_slot)
+            ov_e = min(m1, e_slot)
+            if ov_e - ov_s < 10:
+                continue
+            chunk_st = raw_stage_by_slot[ov_s:ov_e]
+            if chunk_st.count("awake_cough") >= 2:
+                ribbon_48[b] = "awake_cough"
+            elif chunk_st.count("awake_device") >= 5:
+                ribbon_48[b] = "phone_active" if has_phone_data else "pc_input"
+            elif chunk_st.count("restless") >= 5:
+                ribbon_48[b] = "restless"
+            elif chunk_st.count("deep_stillness") >= 10:
+                ribbon_48[b] = "deep_stillness"
+            elif chunk_st.count("light_sleep") >= 8:
+                ribbon_48[b] = "light_sleep"
+            elif gran["has_symptom_override"]:
+                ribbon_48[b] = "symptom_disrupted"
+            else:
+                ribbon_48[b] = "unverified_quiet"
 
         # If night is still currently asleep right up to `now_epoch`, keep status = in_progress
         currently_sleeping = in_progress and (e_slot >= n_slots - 2)
@@ -571,7 +814,22 @@ def analyze_sleep_history(
                 1 for m in range(midnight_slot, s_slot) if (slots[m] & (PC_INPUT | PC_MEDIA | PHONE_ACTIVE))
             )
 
-        confidence = "high" if (has_pc_data and has_phone_data) else ("medium" if status == "complete" else "low")
+        if gran["has_biometrics"]:
+            sensor_tier = "biometric_acoustic_actigraphy"
+            confidence = "high"
+        elif gran["has_symptom_override"]:
+            sensor_tier = "symptom_override"
+            confidence = "manual_override"
+        elif has_pc_data and has_phone_data:
+            sensor_tier = "screen_fusion"
+            confidence = "medium"
+        else:
+            sensor_tier = "pc_only_unverified"
+            confidence = "low_pc_only"
+
+        sources_list = (["pc"] if has_pc_data else []) + (["phone"] if has_phone_data else [])
+        if gran["has_biometrics"]:
+            sources_list.append("actigraphy+cough")
 
         nights.append(
             {
@@ -580,7 +838,8 @@ def analyze_sleep_history(
                 "is_weekend": nd.weekday() in (4, 5),
                 "status": status,
                 "confidence": confidence,
-                "sources_used": (["pc"] if has_pc_data else []) + (["phone"] if has_phone_data else []),
+                "sensor_tier": sensor_tier,
+                "sources_used": sources_list,
                 "sleep_start_ts": sleep_start_ts,
                 "wake_ts": wake_ts,
                 "sleep_start_hhmm": minutes_to_hhmm(sleep_mod),
@@ -591,8 +850,9 @@ def analyze_sleep_history(
                 "midpoint_hhmm": minutes_to_hhmm(mid_mod),
                 "window_minutes": window_min,
                 "net_sleep_minutes": net_sleep_min,
+                "sleep_efficiency_pct": efficiency_pct,
                 "waso_minutes": waso_min,
-                "awakenings": primary["awakenings"],
+                "awakenings": awk_count,
                 "glances": glances,
                 "post_pc_phone_minutes": post_pc_phone_min,
                 "morning_phone_linger_minutes": morning_linger_min,
@@ -602,6 +862,7 @@ def analyze_sleep_history(
                 "naps": naps,
                 "score": None,  # Populated once circular mean midpoint is computed
                 "ribbon_48": ribbon_48,
+                "granular": gran,
                 "note": note_entry,
             }
         )
@@ -897,19 +1158,30 @@ def render_markdown_report(analysis: dict[str, Any]) -> str:
             "",
             "## Night-by-Night Sleep Log (Most Recent 14 Nights)",
             "",
-            "| Night | Day | Sleep Onset | Wake Time | Net Sleep | WASO | Pre-Sleep Trigger | Score | Confidence |",
-            "| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |",
+            "| Night | Day | Bed Window | Net Sleep (Eff%) | WASO / Coughs | Stage Split / Sensor Tier | Score |",
+            "| :--- | :--- | :--- | :--- | :--- | :--- | :--- |",
         ]
     )
     complete_recent = [n for n in analysis.get("nights", []) if n["status"] in ("complete", "sleeping_now")][-14:]
     for n in reversed(complete_recent):
         sc = f"{n['score']['total']}" if n.get("score") else ("LIVE" if n["status"] == "sleeping_now" else "--")
-        trig = str(n.get("bedtime_trigger", "")).replace("pc_media:", "Media: ").replace("pc_input", "PC Input").replace("phone", "Android Phone")
-        if n.get("post_pc_phone_minutes", 0) > 0:
-            trig += f" (+{n['post_pc_phone_minutes']}m phone)"
+        eff = f" ({int(round(n['sleep_efficiency_pct']))}%)" if n.get("sleep_efficiency_pct") is not None else ""
+        g = n.get("granular") or {}
+        cough_str = f" • {g.get('cough_total', 0)} coughs ({g.get('coughs_per_hour', 0)}/h)" if g.get("has_biometrics") else ""
+        if g.get("has_biometrics"):
+            sm = g["stage_minutes"]
+            tier_str = (
+                f"Deep {format_duration(sm['deep_stillness'])} / Light {format_duration(sm['light_sleep'])} / "
+                f"Restless {sm['restless']}m / Cough {sm['awake_cough']}m"
+            )
+        elif g.get("has_symptom_override"):
+            tags_txt = ", ".join((n.get("note") or {}).get("tags") or ["illness"])
+            tier_str = f"⚠️ Symptom Override ({tags_txt}) — pre-sensor night"
+        else:
+            tier_str = f"PC-Only Unverified ({n['bedtime_trigger'].replace('pc_media:', 'Media: ').replace('pc_input', 'PC Input')})"
         lines.append(
-            f"| `{n['night_date']}` | {n['weekday']} | `{n['sleep_start_hhmm']}` | `{n['wake_hhmm']}` | "
-            f"**{format_duration(n['net_sleep_minutes'])}** | `{n['waso_minutes']}m` | {trig} | **{sc}** | `{n['confidence']}` |"
+            f"| `{n['night_date']}` | {n['weekday']} | `{n['sleep_start_hhmm']} → {n['wake_hhmm']}` | "
+            f"**{format_duration(n['net_sleep_minutes'])}**{eff} | `{n['waso_minutes']}m`{cough_str} | {tier_str} | **{sc}** |"
         )
 
     lines.append("")

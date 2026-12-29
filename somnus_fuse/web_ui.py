@@ -156,17 +156,34 @@ def render_dashboard_html(*, api_token_hint: str = "", lan_setup_url: str = "") 
       display: grid; grid-template-columns: repeat(48, 1fr);
     }}
     .cell-quiet {{ background: rgba(15, 23, 42, 0.45); }}
+    .cell-unverified_quiet {{ background: rgba(56, 189, 248, 0.14); }}
+    .cell-deep_stillness {{ background: rgba(52, 211, 153, 0.90); }}
+    .cell-light_sleep {{ background: rgba(96, 165, 250, 0.72); }}
+    .cell-restless {{ background: rgba(251, 191, 36, 0.85); }}
+    .cell-awake_cough {{ background: rgba(251, 113, 133, 0.95); }}
+    .cell-symptom_disrupted {{ background: repeating-linear-gradient(135deg, rgba(251, 113, 133, 0.45), rgba(251, 113, 133, 0.45) 4px, rgba(251, 191, 36, 0.25) 4px, rgba(251, 191, 36, 0.25) 8px); }}
     .cell-pc_input {{ background: rgba(56, 189, 248, 0.62); }}
-    .cell-pc_media {{ background: rgba(251, 191, 36, 0.72); }}
+    .cell-pc_media {{ background: rgba(251, 191, 36, 0.55); }}
     .cell-phone_active {{ background: rgba(192, 132, 252, 0.82); }}
     .cell-both_active {{ background: linear-gradient(180deg, #38bdf8 50%, #c084fc 50%); }}
     .cell-future {{ background: repeating-linear-gradient(45deg, #070d18, #070d18 3px, #0c1526 3px, #0c1526 6px); }}
-    .sleep-bar {{
-      position: absolute; top: 2px; bottom: 2px;
-      background: linear-gradient(90deg, rgba(52, 211, 153, 0.86), rgba(99, 102, 241, 0.88));
-      border: 1px solid rgba(167, 243, 208, 0.55); border-radius: 4px;
-      pointer-events: none; box-shadow: 0 0 10px rgba(52, 211, 153, 0.25);
+    .sleep-bar-verified {{
+      position: absolute; top: 1px; bottom: 1px;
+      border: 1.5px solid rgba(52, 211, 153, 0.75); border-radius: 4px;
+      pointer-events: none;
     }}
+    .sleep-bar-unverified {{
+      position: absolute; top: 2px; bottom: 2px;
+      border: 1px dashed rgba(136, 160, 196, 0.55); border-radius: 4px;
+      background: rgba(56, 189, 248, 0.08);
+      pointer-events: none;
+    }}
+    .sleep-bar-disrupted {{
+      position: absolute; top: 2px; bottom: 2px;
+      border: 1.5px dashed rgba(251, 113, 133, 0.85); border-radius: 4px;
+      pointer-events: none;
+    }}
+    .hypno-row.selected-row {{ background: rgba(56, 189, 248, 0.13); outline: 1px solid rgba(56, 189, 248, 0.4); }}
     .target-guide {{
       position: absolute; top: 0; bottom: 0; width: 1px;
       background: rgba(255, 255, 255, 0.28); pointer-events: none;
@@ -255,6 +272,14 @@ def render_dashboard_html(*, api_token_hint: str = "", lan_setup_url: str = "") 
       <a class="btn btn-accent" href="{safe_setup or '/setup'}">Open 1-Tap Android Setup &rarr;</a>
     </div>
 
+    <div class="banner-pair" id="upgradeApkBanner">
+      <div>
+        <strong>Upgrade Android App to v{__version__} (Bedside Cough DSP + Mattress Actigraphy)</strong>
+        <p>Your phone is linked, and <strong>v{__version__}</strong> adds 1-minute local-RAM cough-burst detection, accelerometer toss-and-turn actigraphy &amp; room lux so restless/coughing nights are never mistaken for solid sleep.</p>
+      </div>
+      <a class="btn btn-accent" href="/apk">&#11015; Install v{__version__} APK Update</a>
+    </div>
+
     <section class="kpi-grid" id="kpiGrid">
       <div class="kpi"><span class="kpi-lbl">Sleep Habit Score</span><div class="kpi-val" id="kScore">--</div><span class="kpi-sub" id="kScoreSub">Loading...</span></div>
       <div class="kpi"><span class="kpi-lbl">Avg Net Sleep</span><div class="kpi-val" id="kDur">--</div><span class="kpi-sub" id="kDurSub">7-night avg: --</span></div>
@@ -267,12 +292,14 @@ def render_dashboard_html(*, api_token_hint: str = "", lan_setup_url: str = "") 
     <section class="grid-main">
       <div class="panel">
         <div class="panel-hdr">
-          <div class="panel-title">24h Circadian Actogram &amp; Fused Sleep Architecture (16:00 &rarr; 16:00)</div>
+          <div class="panel-title">24h Circadian Actogram &amp; Granular Stage Architecture (16:00 &rarr; 16:00)</div>
           <div class="legend">
-            <span class="leg-item"><span class="swatch" style="background:#34d399"></span>Inferred Sleep</span>
-            <span class="leg-item"><span class="swatch" style="background:#38bdf8"></span>PC Physical Input</span>
-            <span class="leg-item"><span class="swatch" style="background:#fbbf24"></span>PC Active Media</span>
-            <span class="leg-item"><span class="swatch" style="background:#c084fc"></span>Android Phone Active</span>
+            <span class="leg-item"><span class="swatch" style="background:#34d399"></span>Deep Stillness</span>
+            <span class="leg-item"><span class="swatch" style="background:#60a5fa"></span>Light Sleep</span>
+            <span class="leg-item"><span class="swatch" style="background:#fbbf24"></span>Restless / Toss</span>
+            <span class="leg-item"><span class="swatch" style="background:#fb7185"></span>Cough / Disrupted</span>
+            <span class="leg-item"><span class="swatch" style="background:rgba(56,189,248,0.22);border:1px dashed #88a0c4"></span>PC-Off (Unverified)</span>
+            <span class="leg-item"><span class="swatch" style="background:#c084fc"></span>Phone Screen</span>
           </div>
         </div>
         <div class="hypno-wrap">
@@ -281,11 +308,24 @@ def render_dashboard_html(*, api_token_hint: str = "", lan_setup_url: str = "") 
             <div class="axis-ticks">
               <span>16:00</span><span>20:00</span><span>00:00</span><span>04:00</span><span>08:00</span><span>12:00</span><span>16:00</span>
             </div>
-            <div style="text-align:right">NET SLEEP</div>
+            <div style="text-align:right">EST SLEEP</div>
             <div style="text-align:right">SCORE</div>
           </div>
           <div id="hypnoRows"></div>
         </div>
+      </div>
+
+      <div class="panel" id="granularPanel">
+        <div class="panel-hdr">
+          <div class="panel-title">🔬 Granular Nightly Hypnogram, Cough/Respiratory Spikes &amp; Actigraphy Inspector</div>
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+            <select id="inspectNightSelect" aria-label="Inspect night"></select>
+            <button type="button" id="btnEditSelectedNight" class="btn-accent">✎ Annotate / Illness Override</button>
+          </div>
+        </div>
+        <div id="granularSummaryStrip" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:10px;margin-bottom:14px;"></div>
+        <div id="granularNotice" style="margin-bottom:12px;"></div>
+        <div id="granularSvgWrap" style="width:100%;overflow-x:auto;"></div>
       </div>
     </section>
 
@@ -374,16 +414,21 @@ def render_dashboard_html(*, api_token_hint: str = "", lan_setup_url: str = "") 
     <form id="noteForm">
       <input type="hidden" id="noteDate">
       <div class="field">
-        <label>Subjective Feel (1 = Exhausted, 5 = Peak Rested)</label>
+        <label>Subjective Feel (1 = Exhausted / Sick, 5 = Peak Rested)</label>
         <input type="number" min="1" max="5" id="noteRating" placeholder="1 - 5">
       </div>
       <div class="field">
-        <label>Quick Habit Tags</label>
+        <label>Actual Sleep Override (hours — optional, for pre-sensor coughing/insomnia nights)</label>
+        <input type="number" step="0.25" min="0" max="14" id="noteManualHours" placeholder="Leave blank for automatic sensor calculation">
+      </div>
+      <div class="field">
+        <label>Illness &amp; Habit Tags</label>
         <div class="tag-row" id="tagChips">
+          <span class="tag-chip" data-tag="influenza">🦠 Influenza / Fever</span>
+          <span class="tag-chip" data-tag="coughing-insomnia">🫁 Up Coughing</span>
+          <span class="tag-chip" data-tag="insomnia">🌙 Restless / Insomnia</span>
           <span class="tag-chip" data-tag="late-caffeine">☕ Late Caffeine</span>
           <span class="tag-chip" data-tag="workout">🏋️ Workout</span>
-          <span class="tag-chip" data-tag="late-meal">🍽 Late Meal</span>
-          <span class="tag-chip" data-tag="alcohol">🍷 Alcohol</span>
           <span class="tag-chip" data-tag="groggy">😴 Groggy</span>
           <span class="tag-chip" data-tag="rested">⚡ Rested</span>
         </div>
@@ -432,6 +477,7 @@ def render_dashboard_html(*, api_token_hint: str = "", lan_setup_url: str = "") 
     }}
 
     let currentReport = null;
+    let selectedNightDate = null;
 
     async function loadDashboard() {{
       const days = document.getElementById('daysSelect').value || 30;
@@ -443,9 +489,14 @@ def render_dashboard_html(*, api_token_hint: str = "", lan_setup_url: str = "") 
       const rep = await repRes.json();
       const st = stRes.ok ? await stRes.json() : {{}};
       currentReport = rep;
+      const validNights = (rep.nights || []).filter(n => n.sleep_start_mod != null);
+      if (!selectedNightDate || !validNights.some(n => n.night_date === selectedNightDate)) {{
+        selectedNightDate = validNights.length ? validNights[validNights.length - 1].night_date : null;
+      }}
       renderStatus(st);
       renderKpis(rep);
       renderHypnogram(rep);
+      renderGranularInspector(rep);
       renderDurationChart(rep);
       renderWeekdayChart(rep);
       renderInsights(rep);
@@ -457,6 +508,7 @@ def render_dashboard_html(*, api_token_hint: str = "", lan_setup_url: str = "") 
       const pcPill = document.getElementById('pcPill');
       const phPill = document.getElementById('phonePill');
       const banner = document.getElementById('pairBanner');
+      const upgBanner = document.getElementById('upgradeApkBanner');
       if (st.pc_live) {{
         const stLbl = st.pc_live.display_asleep ? 'DISPLAYS ASLEEP' :
           (st.pc_live.media_apps && st.pc_live.media_apps.length ? 'MEDIA: ' + st.pc_live.media_apps[0] : 'AWAKE');
@@ -464,19 +516,23 @@ def render_dashboard_html(*, api_token_hint: str = "", lan_setup_url: str = "") 
         pcPill.className = 'pill ok';
       }}
       if (st.phone && st.phone.paired) {{
+        const epCnt = st.phone.biometric_epochs || 0;
         const last = st.phone.last_summary || {{}};
         const bat = (last.payload && last.payload.battery != null) ? ` &bull; ${{last.payload.battery}}%` : '';
-        phPill.innerHTML = `<span class="dot"></span> ANDROID: LIVE${{bat}}`;
+        const modeTxt = epCnt > 0 ? `COUGH+ACTIGRAPHY (${{epCnt}}m)` : `LINKED${{bat}}`;
+        phPill.innerHTML = `<span class="dot"></span> ANDROID: ${{modeTxt}}`;
         phPill.className = 'pill ok';
         banner.classList.remove('visible');
+        if (upgBanner) upgBanner.classList.toggle('visible', epCnt === 0);
       }} else {{
         phPill.innerHTML = '<span class="dot"></span> ANDROID: UNPAIRED';
         phPill.className = 'pill warn';
         banner.classList.add('visible');
+        if (upgBanner) upgBanner.classList.remove('visible');
       }}
       if (st.counts) {{
         document.getElementById('eventCountLbl').textContent =
-          `${{st.counts.total}} events (${{st.counts.pc}} PC / ${{st.counts.phone}} Android)`;
+          `${{st.counts.total}} events &bull; ${{st.counts.epochs || 0}} biometric 1m epochs`;
       }}
     }}
 
@@ -512,22 +568,31 @@ def render_dashboard_html(*, api_token_hint: str = "", lan_setup_url: str = "") 
       const nights = [...(rep.nights || [])].reverse();
       for (const n of nights) {{
         const row = document.createElement('div');
-        row.className = 'hypno-row';
-        row.onclick = () => openNoteModal(n);
+        row.className = 'hypno-row' + (n.night_date === selectedNightDate ? ' selected-row' : '');
+        row.onclick = () => {{
+          selectedNightDate = n.night_date;
+          renderHypnogram(rep);
+          renderGranularInspector(rep);
+        }};
         const cells = (n.ribbon_48 || []).map(c => `<div class="cell-${{c}}"></div>`).join('');
         let overlay = `<div class="target-guide" style="left:${{tbPct}}%" title="Target Bedtime"></div>` +
                       `<div class="target-guide" style="left:${{twPct}}%" title="Target Wake"></div>`;
+        const g = n.granular || {{}};
         if (n.sleep_start_mod != null && n.window_minutes != null && n.status !== 'away_untracked') {{
           const left = modToWindowPct(n.sleep_start_mod, bHour);
           const width = Math.min(100 - left, (n.window_minutes / 1440) * 100);
-          overlay += `<div class="sleep-bar" style="left:${{left}}%;width:${{Math.max(1, width)}}%"></div>`;
+          const barCls = g.has_biometrics ? 'sleep-bar-verified' :
+            (g.has_symptom_override ? 'sleep-bar-disrupted' : 'sleep-bar-unverified');
+          overlay += `<div class="${{barCls}}" style="left:${{left}}%;width:${{Math.max(1, width)}}%"></div>`;
         }}
         const durTxt = n.status === 'sleeping_now' ? 'SLEEPING' :
           (n.status === 'away_untracked' ? 'AWAY' : fmtDur(n.net_sleep_minutes));
         const sc = n.score ? n.score.total : null;
         const scHtml = sc != null ? `<span class="score-badge ${{scoreClass(sc)}}">${{sc}}</span>` :
           `<span style="color:var(--muted);font-size:0.7rem;">${{n.status === 'in_progress' || n.status === 'sleeping_now' ? 'LIVE' : '--'}}</span>`;
-        row.title = `${{n.night_date}} (${{n.weekday}}): ${{n.sleep_start_hhmm}} -> ${{n.wake_hhmm}} | Net ${{durTxt}} | Trigger: ${{n.bedtime_trigger}}`;
+        const tierHint = g.has_biometrics ? `Coughs: ${{g.cough_total}} (${{g.coughs_per_hour}}/h)` :
+          (g.has_symptom_override ? 'Illness/Manual Override' : 'PC-Only Unverified');
+        row.title = `${{n.night_date}} (${{n.weekday}}): ${{n.sleep_start_hhmm}} -> ${{n.wake_hhmm}} | Est Sleep ${{durTxt}} (${{n.sleep_efficiency_pct || '--'}}% eff) | ${{tierHint}}`;
         row.innerHTML = `
           <div><strong style="color:#fff">${{n.night_date.slice(5)}}</strong> <span style="color:var(--muted)">${{n.weekday}}</span></div>
           <div class="track">${{cells}}${{overlay}}</div>
@@ -536,6 +601,126 @@ def render_dashboard_html(*, api_token_hint: str = "", lan_setup_url: str = "") 
         `;
         wrap.appendChild(row);
       }}
+    }}
+
+    function renderGranularInspector(rep) {{
+      const sel = document.getElementById('inspectNightSelect');
+      const strip = document.getElementById('granularSummaryStrip');
+      const notice = document.getElementById('granularNotice');
+      const svgWrap = document.getElementById('granularSvgWrap');
+      const valid = [...(rep.nights || [])].filter(n => n.sleep_start_mod != null).reverse();
+      if (!valid.length) {{
+        sel.innerHTML = '';
+        strip.innerHTML = '';
+        notice.innerHTML = '<span style="color:var(--muted);font-size:0.82rem;">No overnight windows available yet.</span>';
+        svgWrap.innerHTML = '';
+        return;
+      }}
+      sel.innerHTML = valid.map(n =>
+        `<option value="${{n.night_date}}" ${{n.night_date === selectedNightDate ? 'selected' : ''}}>${{n.night_date}} (${{n.weekday}}) — ${{fmtDur(n.net_sleep_minutes)}}</option>`
+      ).join('');
+      const n = valid.find(x => x.night_date === selectedNightDate) || valid[0];
+      const g = n.granular || {{}};
+      const sm = g.stage_minutes || {{}};
+      document.getElementById('btnEditSelectedNight').onclick = () => openNoteModal(n);
+
+      strip.innerHTML = `
+        <div class="kpi" style="padding:10px 12px;"><span class="kpi-lbl">Sleep Efficiency</span><div class="kpi-val" style="font-size:1.2rem;">${{n.sleep_efficiency_pct != null ? Math.round(n.sleep_efficiency_pct) + '%' : '--'}}</div><span class="kpi-sub">${{fmtDur(n.net_sleep_minutes)}} of ${{fmtDur(n.window_minutes)}} in bed</span></div>
+        <div class="kpi" style="padding:10px 12px;"><span class="kpi-lbl">Deep Stillness</span><div class="kpi-val" style="font-size:1.2rem;color:var(--emerald);">${{g.has_biometrics ? fmtDur(sm.deep_stillness) : '--'}}</div><span class="kpi-sub">Light sleep: ${{g.has_biometrics ? fmtDur(sm.light_sleep) : '--'}}</span></div>
+        <div class="kpi" style="padding:10px 12px;"><span class="kpi-lbl">Restless / Toss-Turn</span><div class="kpi-val" style="font-size:1.2rem;color:var(--amber);">${{g.has_biometrics ? (sm.restless || 0) + 'm' : '--'}}</div><span class="kpi-sub">Motion avg: ${{g.avg_motion_mg != null ? g.avg_motion_mg + ' mg' : 'No accel'}}</span></div>
+        <div class="kpi" style="padding:10px 12px;"><span class="kpi-lbl">Cough / Respiratory</span><div class="kpi-val" style="font-size:1.2rem;color:var(--coral);">${{g.has_biometrics ? g.cough_total + ' bursts' : (g.has_symptom_override ? 'Flu Override' : 'Unmonitored')}}</div><span class="kpi-sub">${{g.has_biometrics ? g.coughs_per_hour + ' coughs/hr &bull; ' + (sm.awake_cough || 0) + 'm awake' : 'Requires v1.2 bedside mic'}}</span></div>
+      `;
+
+      const note = n.note || {{}};
+      if (g.has_biometrics) {{
+        const bouts = (g.cough_bouts || []).map(b => `${{b.start_hhmm}}&ndash;${{b.end_hhmm}} (${{b.coughs}} coughs)`).join(', ');
+        notice.innerHTML = `<div style="padding:10px 13px;border-radius:8px;background:rgba(52,211,153,0.09);border:1px solid rgba(52,211,153,0.35);font-size:0.8rem;">
+          <strong style="color:var(--emerald)">✓ Bedside Biometric Sensor Verified (${{g.epoch_coverage_pct}}% 1m coverage)</strong>
+          ${{bouts ? '<br><span style="color:var(--coral)">Detected coughing bouts: ' + bouts + '</span>' : '<br><span style="color:var(--muted)">Zero multi-cough bouts detected during this sleep window.</span>'}}
+        </div>`;
+      }} else if (g.has_symptom_override) {{
+        notice.innerHTML = `<div style="padding:10px 13px;border-radius:8px;background:rgba(251,113,133,0.11);border:1px solid rgba(251,113,133,0.45);font-size:0.8rem;">
+          <strong style="color:var(--coral)">⚠️ Pre-Sensor Disrupted Night (${{(note.tags || []).join(', ') || 'symptom override'}})</strong> —
+          PC monitors were off <code>${{n.sleep_start_hhmm}} &rarr; ${{n.wake_hhmm}}</code> (${{fmtDur(n.window_minutes)}}), adjusted to <strong>${{fmtDur(n.net_sleep_minutes)}}</strong> actual sleep (${{Math.round(n.sleep_efficiency_pct || 0)}}% efficiency, WASO ${{fmtDur(n.waso_minutes)}}). ${{note.notes ? '<em>' + note.notes + '</em>' : ''}}
+        </div>`;
+      }} else {{
+        notice.innerHTML = `<div style="padding:10px 13px;border-radius:8px;background:var(--bg-elev);border:1px solid var(--border);font-size:0.8rem;color:var(--muted);">
+          <strong>PC-Only Unverified Window:</strong> Only desktop DPMS display-off state was available on ${{n.night_date}}. Keep the Somnus Fuse v1.2 app open/running beside your bed tonight for 1-minute cough, lux &amp; mattress actigraphy stages.
+        </div>`;
+      }}
+
+      const bins = g.hypnogram_5m || [];
+      if (!bins.length) {{ svgWrap.innerHTML = ''; return; }}
+      const W = 820, H = 215, padL = 78, padR = 16, topT = 14, hypH = 96, gapY = 20, spkH = 56;
+      const plotW = W - padL - padR;
+      const stepX = plotW / bins.length;
+      const stageY = {{
+        'awake_device': topT + 8,
+        'awake_cough': topT + 26,
+        'restless': topT + 48,
+        'light_sleep': topT + 70,
+        'unverified_quiet': topT + 70,
+        'deep_stillness': topT + 90
+      }};
+      const stageColor = {{
+        'awake_device': '#c084fc',
+        'awake_cough': '#fb7185',
+        'restless': '#fbbf24',
+        'light_sleep': '#60a5fa',
+        'unverified_quiet': '#64748b',
+        'deep_stillness': '#34d399'
+      }};
+
+      let svg = `<svg viewBox="0 0 ${{W}} ${{H}}" style="width:100%;min-width:560px;height:auto;">`;
+      const labels = [
+        ['Awake', stageY.awake_device, '#c084fc'],
+        ['Cough', stageY.awake_cough, '#fb7185'],
+        ['Restless', stageY.restless, '#fbbf24'],
+        ['Light', stageY.light_sleep, '#60a5fa'],
+        ['Deep', stageY.deep_stillness, '#34d399']
+      ];
+      for (const [txt, y, col] of labels) {{
+        svg += `<line x1="${{padL}}" y1="${{y}}" x2="${{W - padR}}" y2="${{y}}" stroke="#162642" stroke-width="1"/>`;
+        svg += `<text x="${{padL - 8}}" y="${{y + 4}}" fill="${{col}}" font-size="10" font-family="monospace" text-anchor="end">${{txt}}</text>`;
+      }}
+
+      // Staircase hypnogram path + colored stage segments
+      let prevY = null;
+      const spkBaseY = topT + hypH + gapY + spkH;
+      svg += `<line x1="${{padL}}" y1="${{spkBaseY}}" x2="${{W - padR}}" y2="${{spkBaseY}}" stroke="#1d3152" stroke-width="1"/>`;
+      svg += `<text x="${{padL - 8}}" y="${{spkBaseY - spkH / 2 + 4}}" fill="#fb7185" font-size="10" font-family="monospace" text-anchor="end">Coughs</text>`;
+
+      const maxCoughBin = Math.max(4, ...bins.map(b => b.coughs || 0));
+      const maxMotBin = Math.max(40, ...bins.map(b => b.motion_mg || 0));
+      let motPts = [];
+
+      bins.forEach((b, i) => {{
+        const x0 = padL + i * stepX;
+        const x1 = x0 + stepX;
+        const y = stageY[b.stage] || stageY.light_sleep;
+        const col = stageColor[b.stage] || '#60a5fa';
+        if (prevY !== null && prevY !== y) {{
+          svg += `<line x1="${{x0.toFixed(1)}}" y1="${{prevY}}" x2="${{x0.toFixed(1)}}" y2="${{y}}" stroke="#475569" stroke-width="1.4"/>`;
+        }}
+        svg += `<line x1="${{x0.toFixed(1)}}" y1="${{y}}" x2="${{x1.toFixed(1)}}" y2="${{y}}" stroke="${{col}}" stroke-width="3.4"/>`;
+        prevY = y;
+
+        if ((b.coughs || 0) > 0) {{
+          const bh = Math.min(spkH, (b.coughs / maxCoughBin) * spkH);
+          svg += `<rect x="${{(x0 + 0.5).toFixed(1)}}" y="${{(spkBaseY - bh).toFixed(1)}}" width="${{Math.max(2, stepX - 1).toFixed(1)}}" height="${{bh.toFixed(1)}}" fill="#fb7185" rx="1.5"><title>${{b.hhmm}}: ${{b.coughs}} coughs</title></rect>`;
+        }}
+        const my = spkBaseY - Math.min(spkH, ((b.motion_mg || 0) / maxMotBin) * spkH);
+        motPts.push(`${{(x0 + stepX / 2).toFixed(1)}},${{my.toFixed(1)}}`);
+
+        if (i % Math.max(1, Math.floor(bins.length / 8)) === 0) {{
+          svg += `<text x="${{x0.toFixed(1)}}" y="${{H - 6}}" fill="#88a0c4" font-size="10" font-family="monospace" text-anchor="middle">${{b.hhmm}}</text>`;
+        }}
+      }});
+      if (motPts.length > 1 && g.has_biometrics) {{
+        svg += `<polyline fill="none" stroke="#818cf8" stroke-width="1.5" opacity="0.85" points="${{motPts.join(' ')}}"/>`;
+      }}
+      svg += `</svg>`;
+      svgWrap.innerHTML = svg;
     }}
 
     function renderDurationChart(rep) {{
@@ -636,15 +821,20 @@ def render_dashboard_html(*, api_token_hint: str = "", lan_setup_url: str = "") 
         const note = n.note || {{}};
         const tags = (note.tags || []).map(t => `<span style="color:var(--cyan);font-size:0.71rem;margin-right:4px;">#${{t}}</span>`).join('');
         const stars = note.quality_rating ? `★${{note.quality_rating}}/5 ` : '';
+        const g = n.granular || {{}};
+        const effTxt = n.sleep_efficiency_pct != null ? ` <span style="color:var(--muted);font-size:0.72rem;">(${{Math.round(n.sleep_efficiency_pct)}}%)</span>` : '';
+        const coughBadge = g.has_biometrics && g.cough_total > 0 ? ` <span style="color:var(--coral)">&bull; ${{g.cough_total}} coughs</span>` : '';
+        const tierLbl = g.has_biometrics ? '<span style="color:var(--emerald)">Actigraphy+Cough</span>' :
+          (g.has_symptom_override ? '<span style="color:var(--coral)">Flu/Manual Override</span>' : '<span style="color:var(--muted)">PC-Only Unverified</span>');
         return `<tr style="cursor:pointer" onclick='openNoteModal(${{JSON.stringify(n).replace(/'/g, "&#39;")}})'>
           <td style="font-family:var(--mono)"><strong>${{n.night_date}}</strong> <span style="color:var(--muted)">${{n.weekday}}</span></td>
           <td style="font-family:var(--mono)">${{n.sleep_start_hhmm}}</td>
           <td style="font-family:var(--mono)">${{n.wake_hhmm}}</td>
-          <td style="font-family:var(--mono)"><strong>${{n.status === 'away_untracked' ? 'Away / Untracked' : fmtDur(n.net_sleep_minutes)}}</strong></td>
-          <td style="font-family:var(--mono)">${{n.waso_minutes}}m (${{n.awakenings}})</td>
+          <td style="font-family:var(--mono)"><strong>${{n.status === 'away_untracked' ? 'Away / Untracked' : fmtDur(n.net_sleep_minutes)}}</strong>${{effTxt}}</td>
+          <td style="font-family:var(--mono)">${{n.waso_minutes}}m (${{n.awakenings}})${{coughBadge}}</td>
           <td>${{trig}}${{extraPhone}}</td>
           <td>${{stars}}${{tags}}${{note.notes ? '<span style="color:var(--muted)">' + note.notes.slice(0, 28) + '</span>' : ''}}</td>
-          <td style="font-family:var(--mono);color:var(--muted)">${{n.sources_used.join('+') || '--'}}</td>
+          <td style="font-family:var(--mono)">${{tierLbl}}</td>
           <td>${{scHtml}}</td>
         </tr>`;
       }}).join('');
@@ -652,9 +842,10 @@ def render_dashboard_html(*, api_token_hint: str = "", lan_setup_url: str = "") 
 
     function openNoteModal(n) {{
       document.getElementById('noteDate').value = n.night_date;
-      document.getElementById('noteModalTitle').textContent = `Sleep Check-In — ${{n.night_date}} (${{n.weekday}})`;
+      document.getElementById('noteModalTitle').textContent = `Sleep & Symptom Check-In — ${{n.night_date}} (${{n.weekday}})`;
       const note = n.note || {{}};
       document.getElementById('noteRating').value = note.quality_rating || '';
+      document.getElementById('noteManualHours').value = note.manual_sleep_minutes != null ? (note.manual_sleep_minutes / 60).toFixed(2).replace(/\\.00$/, '') : '';
       document.getElementById('noteText').value = note.notes || '';
       const active = new Set(note.tags || []);
       document.querySelectorAll('#tagChips .tag-chip').forEach(ch => {{
@@ -662,6 +853,14 @@ def render_dashboard_html(*, api_token_hint: str = "", lan_setup_url: str = "") 
       }});
       document.getElementById('noteModal').showModal();
     }}
+
+    document.getElementById('inspectNightSelect').addEventListener('change', (e) => {{
+      selectedNightDate = e.target.value;
+      if (currentReport) {{
+        renderHypnogram(currentReport);
+        renderGranularInspector(currentReport);
+      }}
+    }});
 
     document.querySelectorAll('#tagChips .tag-chip').forEach(ch => {{
       ch.addEventListener('click', () => ch.classList.toggle('active'));
@@ -671,12 +870,19 @@ def render_dashboard_html(*, api_token_hint: str = "", lan_setup_url: str = "") 
       e.preventDefault();
       const night_date = document.getElementById('noteDate').value;
       const rVal = document.getElementById('noteRating').value;
+      const mhVal = document.getElementById('noteManualHours').value;
       const tags = Array.from(document.querySelectorAll('#tagChips .tag-chip.active')).map(c => c.dataset.tag);
       const notes = document.getElementById('noteText').value;
       await fetch('/api/v1/notes', {{
         method: 'POST',
         headers: apiHeaders(),
-        body: JSON.stringify({{ night_date, quality_rating: rVal ? Number(rVal) : null, tags, notes }})
+        body: JSON.stringify({{
+          night_date,
+          quality_rating: rVal ? Number(rVal) : null,
+          manual_sleep_hours: mhVal !== '' ? Number(mhVal) : null,
+          tags,
+          notes
+        }})
       }});
       document.getElementById('noteModal').close();
       loadDashboard();

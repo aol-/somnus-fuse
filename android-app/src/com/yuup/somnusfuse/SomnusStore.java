@@ -12,14 +12,18 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 /**
- * Thread-safe Android SharedPreferences store & background event dispatcher with offline retry queue.
+ * Thread-safe SharedPreferences store & background dispatcher for discrete events and 1-minute biometric epochs.
  */
 public final class SomnusStore {
     private static final String PREFS_NAME = "somnus_fuse_prefs";
     private static final String KEY_SERVER = "server_url";
     private static final String KEY_TOKEN = "api_token";
     private static final String KEY_QUEUE = "offline_queue";
+    private static final String KEY_EPOCH_QUEUE = "offline_epoch_queue";
     private static final String KEY_SENT_COUNT = "sent_count";
+    private static final String KEY_EPOCH_COUNT = "epoch_sent_count";
+    private static final String KEY_COUGH_TOTAL = "session_cough_total";
+    private static final String KEY_COUGH_MIC_ENABLED = "cough_mic_enabled";
     private static final String KEY_LAST_STATUS = "last_status";
 
     private static final ExecutorService WORKER = Executors.newSingleThreadExecutor();
@@ -50,12 +54,84 @@ public final class SomnusStore {
             .apply();
     }
 
+    public static boolean isCoughMicEnabled(Context ctx) {
+        return prefs(ctx).getBoolean(KEY_COUGH_MIC_ENABLED, true);
+    }
+
+    public static void setCoughMicEnabled(Context ctx, boolean enabled) {
+        prefs(ctx).edit().putBoolean(KEY_COUGH_MIC_ENABLED, enabled).apply();
+    }
+
     public static int getSentCount(Context ctx) {
         return prefs(ctx).getInt(KEY_SENT_COUNT, 0);
     }
 
+    public static int getEpochSentCount(Context ctx) {
+        return prefs(ctx).getInt(KEY_EPOCH_COUNT, 0);
+    }
+
+    public static int getCoughTotal(Context ctx) {
+        return prefs(ctx).getInt(KEY_COUGH_TOTAL, 0);
+    }
+
     public static String getLastStatus(Context ctx) {
         return prefs(ctx).getString(KEY_LAST_STATUS, "Awaiting link");
+    }
+
+    public static boolean isDeviceCharging(Context ctx) {
+        try {
+            Intent bat = ctx.getApplicationContext().registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+            if (bat != null) {
+                int status = bat.getIntExtra(BatteryManager.EXTRA_STATUS, -1);
+                return status == BatteryManager.BATTERY_STATUS_CHARGING || status == BatteryManager.BATTERY_STATUS_FULL;
+            }
+        } catch (Throwable ignored) {
+        }
+        return false;
+    }
+
+    public static void enqueueEpochAsync(final Context ctx, final String epochJson, final int coughsInMinute, final Runnable onDone) {
+        final Context appCtx = ctx.getApplicationContext();
+        WORKER.execute(() -> {
+            synchronized (QUEUE_LOCK) {
+                SharedPreferences sp = prefs(appCtx);
+                String server = sp.getString(KEY_SERVER, "");
+                String token = sp.getString(KEY_TOKEN, "");
+                int totalCoughs = sp.getInt(KEY_COUGH_TOTAL, 0) + Math.max(0, coughsInMinute);
+                String updated = SomnusCore.appendQueueLineCapped(
+                    sp.getString(KEY_EPOCH_QUEUE, ""),
+                    epochJson,
+                    SomnusCore.MAX_EPOCH_QUEUE
+                );
+
+                if (server.isEmpty() || token.isEmpty()) {
+                    sp.edit()
+                        .putString(KEY_EPOCH_QUEUE, updated)
+                        .putInt(KEY_COUGH_TOTAL, totalCoughs)
+                        .apply();
+                } else {
+                    List<String> pending = SomnusCore.splitQueueLines(updated);
+                    if (SomnusCore.postEpochsBatch(server, token, pending)) {
+                        int epSent = sp.getInt(KEY_EPOCH_COUNT, 0) + pending.size();
+                        sp.edit()
+                            .putString(KEY_EPOCH_QUEUE, "")
+                            .putInt(KEY_EPOCH_COUNT, epSent)
+                            .putInt(KEY_COUGH_TOTAL, totalCoughs)
+                            .putString(KEY_LAST_STATUS, "1m epoch synced • " + totalCoughs + " coughs logged")
+                            .apply();
+                    } else {
+                        sp.edit()
+                            .putString(KEY_EPOCH_QUEUE, updated)
+                            .putInt(KEY_COUGH_TOTAL, totalCoughs)
+                            .putString(KEY_LAST_STATUS, "Queued " + pending.size() + "m epochs offline")
+                            .apply();
+                    }
+                }
+            }
+            if (onDone != null) {
+                onDone.run();
+            }
+        });
     }
 
     public static void recordAndSendAsync(final Context ctx, final String eventName, final Runnable onDone) {
@@ -107,16 +183,24 @@ public final class SomnusStore {
                             remaining.add(item);
                         }
                     }
+                    // Also Opportunistically flush any pending 1m epochs
+                    List<String> epPending = SomnusCore.splitQueueLines(sp.getString(KEY_EPOCH_QUEUE, ""));
+                    boolean epFlushed = epPending.isEmpty() || SomnusCore.postEpochsBatch(server, token, epPending);
+
                     int totalSent = sp.getInt(KEY_SENT_COUNT, 0) + delivered;
                     String batInfo = finalPct >= 0 ? (" • " + finalPct + "%") : "";
                     String status = remaining.isEmpty()
                         ? ("Synced " + eventName + batInfo)
                         : ("Queued " + remaining.size() + " offline (" + eventName + ")");
-                    sp.edit()
+                    SharedPreferences.Editor ed = sp.edit()
                         .putString(KEY_QUEUE, SomnusCore.joinLines(remaining))
                         .putInt(KEY_SENT_COUNT, totalSent)
-                        .putString(KEY_LAST_STATUS, status)
-                        .apply();
+                        .putString(KEY_LAST_STATUS, status);
+                    if (epFlushed && !epPending.isEmpty()) {
+                        ed.putString(KEY_EPOCH_QUEUE, "");
+                        ed.putInt(KEY_EPOCH_COUNT, sp.getInt(KEY_EPOCH_COUNT, 0) + epPending.size());
+                    }
+                    ed.apply();
                 }
             }
             if (onDone != null) {

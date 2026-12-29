@@ -369,6 +369,8 @@ def make_handler(daemon: SomnusDaemon) -> type[BaseHTTPRequestHandler]:
                 last_summary = json.loads(last_summary_raw) if last_summary_raw else None
                 pc_live = daemon.last_pc_probe or probe_pc_live_state()
                 recent = daemon.db.query_events(limit=20, descending=True)
+                counts = daemon.db.event_counts()
+                counts["epochs"] = daemon.db.epoch_count()
                 self._send_json(
                     HTTPStatus.OK,
                     {
@@ -382,8 +384,9 @@ def make_handler(daemon: SomnusDaemon) -> type[BaseHTTPRequestHandler]:
                             "paired_at": int(paired_at) if paired_at else None,
                             "last_event_at": int(last_ph_at) if last_ph_at else None,
                             "last_summary": last_summary,
+                            "biometric_epochs": counts["epochs"],
                         },
-                        "counts": daemon.db.event_counts(),
+                        "counts": counts,
                         "recent_events": recent,
                     },
                 )
@@ -419,6 +422,10 @@ def make_handler(daemon: SomnusDaemon) -> type[BaseHTTPRequestHandler]:
                 self._handle_phone_ingest(query, body)
                 return
 
+            if path == "/api/v1/phone/epochs":
+                self._handle_phone_epochs(query, body)
+                return
+
             if not self._is_authorized_read(query):
                 self._send_json(HTTPStatus.UNAUTHORIZED, {"ok": False, "error": "unauthorized"})
                 return
@@ -429,11 +436,19 @@ def make_handler(daemon: SomnusDaemon) -> type[BaseHTTPRequestHandler]:
                     self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "invalid_night_date"})
                     return
                 q_rating = body.get("quality_rating")
+                m_sleep_arg: int | None = -1
+                if "manual_sleep_minutes" in body:
+                    ms_val = body.get("manual_sleep_minutes")
+                    m_sleep_arg = None if ms_val is None or ms_val == "" else int(float(ms_val))
+                elif "manual_sleep_hours" in body:
+                    mh_val = body.get("manual_sleep_hours")
+                    m_sleep_arg = None if mh_val is None or mh_val == "" else int(round(float(mh_val) * 60.0))
                 tags = body.get("tags") if isinstance(body.get("tags"), list) else None
                 notes = str(body.get("notes") or "")
                 saved = daemon.db.upsert_night_note(
                     night_date=night_date,
                     quality_rating=int(q_rating) if q_rating is not None else None,
+                    manual_sleep_minutes=m_sleep_arg,
                     tags=[str(t)[:32] for t in tags] if tags is not None else None,
                     notes=notes,
                 )
@@ -488,6 +503,31 @@ def make_handler(daemon: SomnusDaemon) -> type[BaseHTTPRequestHandler]:
                     "ts": norm["ts"],
                 },
             )
+
+        def _handle_phone_epochs(self, query: dict[str, list[str]], body: dict[str, Any]) -> None:
+            tok = self._extract_token(query) or str(body.get("token") or "")
+            if not (_is_loopback(self._client_ip()) or daemon.check_token(tok)):
+                self._send_json(HTTPStatus.UNAUTHORIZED, {"ok": False, "error": "invalid_token"})
+                return
+            raw_epochs = body.get("epochs")
+            if isinstance(raw_epochs, list):
+                items = [x for x in raw_epochs if isinstance(x, dict)]
+            elif isinstance(body, dict) and ("minute_ts" in body or "ts" in body):
+                items = [body]
+            else:
+                items = []
+            upserted = daemon.db.upsert_minute_epochs(items[:1440])
+            now_ts = int(time.time())
+            total_coughs = sum(int(x.get("cough_count") or 0) for x in items)
+            daemon.notifier.on_phone_event_received(
+                {
+                    "ts": now_ts,
+                    "kind": "phone_biometric_epoch",
+                    "detail": f"{upserted}m epochs • {total_coughs} coughs",
+                    "payload": {"epochs": upserted, "coughs": total_coughs},
+                }
+            )
+            self._send_json(HTTPStatus.OK, {"ok": True, "upserted": upserted})
 
     return Handler
 
