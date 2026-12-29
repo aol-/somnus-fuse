@@ -19,6 +19,11 @@ from somnus_fuse.analyzer import (
     render_markdown_report,
 )
 from somnus_fuse.android_templates import build_android_endpoints, build_tasker_profile_xml
+from somnus_fuse.aranet4 import (
+    compute_microclimate_score,
+    decode_aranet4_manufacturer_data,
+    parse_aranet4_csv,
+)
 from somnus_fuse.collectors import normalize_phone_webhook, parse_journal_lines
 from somnus_fuse.config import DEFAULT_CONFIG
 from somnus_fuse.db import SomnusDB
@@ -291,6 +296,104 @@ class TestSomnusFuse(unittest.TestCase):
             # Net sleep must subtract the 180m coughing disruption (480 - 180 = 300m = 5h 00m, NOT 8h 00m!)
             self.assertAlmostEqual(night["net_sleep_minutes"], 300, delta=5)
             self.assertAlmostEqual(night["sleep_efficiency_pct"], 62.5, delta=2.0)
+
+    def test_aranet4_ble_decoder_csv_importer_and_sleep_fusion(self) -> None:
+        import struct
+
+        # 1. Decode synthetic 22-byte SAF Tehnika (0x0702) BLE Smart Home advertisement payload
+        # flags=0x21 (Smart Home bit 0x20 set), v1.5.18, co2=684 ppm, temp=21.90°C (438/20),
+        # pressure=1001.5 hPa (10015/10), humidity=36%, battery=99%, status=1 (green), interval=60s, age=25s
+        header = bytes([0x21, 18, 5, 1, 0, 0, 0, 0])
+        metrics = struct.pack("<HHHBBBHH", 684, 438, 10015, 36, 99, 1, 60, 25)
+        raw_adv = header + metrics + b"\x04"
+
+        decoded = decode_aranet4_manufacturer_data(raw_adv, now_ts=1767039625, device_name="Aranet4 Bedroom")
+        self.assertIsNotNone(decoded)
+        assert decoded is not None
+        self.assertEqual(decoded["co2_ppm"], 684)
+        self.assertAlmostEqual(decoded["temp_c"], 21.90, places=2)
+        self.assertAlmostEqual(decoded["temp_f"], 71.42, places=2)
+        self.assertEqual(decoded["humidity_pct"], 36)
+        self.assertAlmostEqual(decoded["pressure_hpa"], 1001.5, places=1)
+        self.assertEqual(decoded["battery_pct"], 99)
+        self.assertEqual(decoded["interval_sec"], 60)
+        self.assertEqual(decoded["ts"], 1767039600)
+
+        mc = compute_microclimate_score(684, 71.42, 36)
+        self.assertEqual(mc["co2_pts"], 40)
+        self.assertLess(mc["humidity_pts"], 30)
+        self.assertGreater(mc["total"], 70)
+
+        # 2. Parse Aranet4 CSV exports (both °C dd/mm/yyyy and °F mm/dd/yyyy)
+        csv_c = (
+            'Time(dd/mm/yyyy),"Carbon dioxide(ppm)","Temperature(°C)","Relative humidity(%)","Atmospheric pressure(hPa)"\n'
+            '28/12/2026 23:30:00,"720","19.5","44","1002.1"\n'
+            '29/12/2026 02:00:00,"1080","19.2","43","1001.8"\n'
+            '29/12/2026 06:30:00,"940","18.9","42","1001.4"\n'
+        )
+        rows_c = parse_aranet4_csv(csv_c, device_name="Aranet4 Bedroom")
+        self.assertEqual(len(rows_c), 3)
+        self.assertEqual(rows_c[1]["co2_ppm"], 1080)
+        self.assertAlmostEqual(rows_c[0]["temp_f"], 67.1, places=1)
+
+        csv_f = (
+            'Time(MM/DD/YYYY h:mm:ss A);Carbon dioxide(ppm);Temperature(°F);Relative humidity(%);Atmospheric pressure(psi)\n'
+            '12/28/2026 11:45:00 PM;810;66.5;45;14.52\n'
+        )
+        rows_f = parse_aranet4_csv(csv_f)
+        self.assertEqual(len(rows_f), 1)
+        self.assertEqual(rows_f[0]["co2_ppm"], 810)
+        self.assertAlmostEqual(rows_f[0]["temp_c"], 19.17, places=1)
+        self.assertGreater(rows_f[0]["pressure_hpa"], 990.0)
+
+        # 3. End-to-end HTTP CSV import + Nightly Sleep Environment Fusion
+        with tempfile.TemporaryDirectory() as tmp:
+            db = SomnusDB(Path(tmp) / "env.db")
+            local_tz = datetime.now().astimezone().tzinfo or timezone.utc
+            t_eve = int(datetime(2026, 12, 28, 20, 0, tzinfo=local_tz).timestamp())
+            t_bed = int(datetime(2026, 12, 28, 23, 0, tzinfo=local_tz).timestamp())
+            t_wake = int(datetime(2026, 12, 29, 7, 0, tzinfo=local_tz).timestamp())
+            t_now = int(datetime(2026, 12, 29, 12, 0, tzinfo=local_tz).timestamp())
+
+            db.insert_event(ts=t_eve, source="pc", kind="pc_wake", detail="keyboard")
+            db.insert_event(ts=t_bed, source="pc", kind="pc_sleep", detail="manual_sleep")
+            db.insert_event(ts=t_wake, source="pc", kind="pc_wake", detail="keyboard")
+
+            cfg = dict(DEFAULT_CONFIG)
+            cfg["aranet4_ble_enabled"] = False
+            daemon = SomnusDaemon(db, cfg)
+            httpd = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(daemon))
+            port = httpd.server_address[1]
+            t = threading.Thread(target=httpd.serve_forever, daemon=True)
+            t.start()
+            try:
+                req = urllib.request.Request(
+                    f"http://127.0.0.1:{port}/api/v1/aranet/import",
+                    data=json.dumps({"csv": csv_c, "device_name": "Aranet4 Bedroom"}).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(req, timeout=3) as r:
+                    imp_res = json.loads(r.read().decode())
+                    self.assertTrue(imp_res["ok"])
+                    self.assertEqual(imp_res["imported"], 3)
+
+                with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/v1/aranet/history?hours=72", timeout=3) as r:
+                    hist = json.loads(r.read().decode())
+                    self.assertTrue(hist["ok"])
+                    self.assertGreaterEqual(hist["total_stored"], 3)
+            finally:
+                daemon.stop()
+                httpd.shutdown()
+                httpd.server_close()
+
+            analysis = analyze_sleep_history(db, cfg, days=2, now_ts=t_now)
+            night = [n for n in analysis["nights"] if n["night_date"] == "2026-12-28"][0]
+            self.assertTrue(night["environment"]["has_env"])
+            self.assertEqual(night["environment"]["co2_peak_ppm"], 1080)
+            self.assertIn("aranet4", night["sources_used"])
+            bins_with_co2 = [b for b in night["granular"]["hypnogram_5m"] if b.get("co2_ppm") is not None]
+            self.assertGreaterEqual(len(bins_with_co2), 3)
 
 
 if __name__ == "__main__":

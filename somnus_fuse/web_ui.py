@@ -251,6 +251,7 @@ def render_dashboard_html(*, api_token_hint: str = "", lan_setup_url: str = "") 
       <div class="toolbar">
         <span class="pill ok" id="pcPill"><span class="dot"></span> PC: PROBING</span>
         <span class="pill warn" id="phonePill"><span class="dot"></span> ANDROID: UNPAIRED</span>
+        <span class="pill" id="aranetPill"><span class="dot"></span> ARANET4: SCANNING</span>
         <select id="daysSelect" aria-label="Analysis range">
           <option value="7">Last 7 Nights</option>
           <option value="14">Last 14 Nights</option>
@@ -272,13 +273,7 @@ def render_dashboard_html(*, api_token_hint: str = "", lan_setup_url: str = "") 
       <a class="btn btn-accent" href="{safe_setup or '/setup'}">Open 1-Tap Android Setup &rarr;</a>
     </div>
 
-    <div class="banner-pair" id="upgradeApkBanner">
-      <div>
-        <strong>Upgrade Android App to v{__version__} (Bedside Cough DSP + Mattress Actigraphy)</strong>
-        <p>Your phone is linked, and <strong>v{__version__}</strong> adds 1-minute local-RAM cough-burst detection, accelerometer toss-and-turn actigraphy &amp; room lux so restless/coughing nights are never mistaken for solid sleep.</p>
-      </div>
-      <a class="btn btn-accent" href="/apk">&#11015; Install v{__version__} APK Update</a>
-    </div>
+    <div class="banner-pair" id="upgradeApkBanner" style="display:none;"></div>
 
     <section class="kpi-grid" id="kpiGrid">
       <div class="kpi"><span class="kpi-lbl">Sleep Habit Score</span><div class="kpi-val" id="kScore">--</div><span class="kpi-sub" id="kScoreSub">Loading...</span></div>
@@ -326,6 +321,27 @@ def render_dashboard_html(*, api_token_hint: str = "", lan_setup_url: str = "") 
         <div id="granularSummaryStrip" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:10px;margin-bottom:14px;"></div>
         <div id="granularNotice" style="margin-bottom:12px;"></div>
         <div id="granularSvgWrap" style="width:100%;overflow-x:auto;"></div>
+      </div>
+
+      <div class="panel" id="aranetPanel">
+        <div class="panel-hdr">
+          <div class="panel-title">🌿 Aranet4 Bedroom Microclimate &amp; Air Quality Graphs (CO₂ • Temp • Humidity)</div>
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+            <select id="envHoursSelect" aria-label="Environment history window">
+              <option value="24">Last 24 Hours</option>
+              <option value="72" selected>Last 72 Hours</option>
+              <option value="168">Last 7 Days</option>
+              <option value="336">Last 14 Days</option>
+            </select>
+            <button type="button" id="btnTempUnit">°F / °C</button>
+            <button type="button" id="btnAranetScan">🔄 Scan BLE Now</button>
+            <button type="button" id="btnAranetImport" class="btn-accent">📥 Import Aranet4 CSV</button>
+            <input type="file" id="aranetCsvInput" accept=".csv,text/csv" style="display:none">
+          </div>
+        </div>
+        <div id="aranetStatusMsg" style="font-size:0.78rem;font-family:var(--mono);color:var(--emerald);margin-bottom:10px;display:none;"></div>
+        <div id="aranetKpiStrip" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(185px,1fr));gap:10px;margin-bottom:14px;"></div>
+        <div id="aranetChartsWrap" style="width:100%;overflow-x:auto;"></div>
       </div>
     </section>
 
@@ -477,18 +493,24 @@ def render_dashboard_html(*, api_token_hint: str = "", lan_setup_url: str = "") 
     }}
 
     let currentReport = null;
+    let currentEnvHistory = null;
     let selectedNightDate = null;
+    let useCelsius = localStorage.getItem('somnus_use_celsius') === '1';
 
     async function loadDashboard() {{
       const days = document.getElementById('daysSelect').value || 30;
-      const [repRes, stRes] = await Promise.all([
+      const envHours = document.getElementById('envHoursSelect').value || 72;
+      const [repRes, stRes, envRes] = await Promise.all([
         fetch(`/api/v1/report?days=${{days}}`, {{ headers: apiHeaders() }}),
-        fetch('/api/v1/status', {{ headers: apiHeaders() }})
+        fetch('/api/v1/status', {{ headers: apiHeaders() }}),
+        fetch(`/api/v1/aranet/history?hours=${{envHours}}`, {{ headers: apiHeaders() }})
       ]);
       if (!repRes.ok) return;
       const rep = await repRes.json();
       const st = stRes.ok ? await stRes.json() : {{}};
+      const envHist = envRes.ok ? await envRes.json() : null;
       currentReport = rep;
+      currentEnvHistory = envHist;
       const validNights = (rep.nights || []).filter(n => n.sleep_start_mod != null);
       if (!selectedNightDate || !validNights.some(n => n.night_date === selectedNightDate)) {{
         selectedNightDate = validNights.length ? validNights[validNights.length - 1].night_date : null;
@@ -497,6 +519,7 @@ def render_dashboard_html(*, api_token_hint: str = "", lan_setup_url: str = "") 
       renderKpis(rep);
       renderHypnogram(rep);
       renderGranularInspector(rep);
+      renderAranetPanel(rep, envHist);
       renderDurationChart(rep);
       renderWeekdayChart(rep);
       renderInsights(rep);
@@ -530,9 +553,21 @@ def render_dashboard_html(*, api_token_hint: str = "", lan_setup_url: str = "") 
         banner.classList.add('visible');
         if (upgBanner) upgBanner.classList.remove('visible');
       }}
+      const arPill = document.getElementById('aranetPill');
+      if (arPill) {{
+        const ar = st.aranet4 && st.aranet4.latest ? st.aranet4.latest : null;
+        if (ar) {{
+          const tStr = useCelsius ? `${{Number(ar.temp_c).toFixed(1)}}°C` : `${{Number(ar.temp_f).toFixed(1)}}°F`;
+          arPill.innerHTML = `<span class="dot"></span> 🌿 ${{ar.co2_ppm}} ppm &bull; ${{tStr}} &bull; ${{ar.humidity_pct}}% RH`;
+          arPill.className = (ar.co2_ppm < 1000 && ar.humidity_pct >= 38) ? 'pill ok' : 'pill warn';
+        }} else {{
+          arPill.innerHTML = '<span class="dot"></span> ARANET4: NO BLE DATA';
+          arPill.className = 'pill';
+        }}
+      }}
       if (st.counts) {{
         document.getElementById('eventCountLbl').textContent =
-          `${{st.counts.total}} events &bull; ${{st.counts.epochs || 0}} biometric 1m epochs`;
+          `${{st.counts.total}} events &bull; ${{st.counts.epochs || 0}} 1m epochs &bull; ${{st.counts.env_readings || 0}} Aranet4`;
       }}
     }}
 
@@ -624,11 +659,20 @@ def render_dashboard_html(*, api_token_hint: str = "", lan_setup_url: str = "") 
       const sm = g.stage_minutes || {{}};
       document.getElementById('btnEditSelectedNight').onclick = () => openNoteModal(n);
 
+      const ne = n.environment || {{}};
+      const envCardVal = ne.has_env
+        ? `${{ne.co2_mean_ppm}} ppm &bull; ${{useCelsius ? Number(ne.temp_mean_c).toFixed(1) + '°C' : Number(ne.temp_mean_f).toFixed(1) + '°F'}}`
+        : 'Pre-Aranet4';
+      const envCardSub = ne.has_env
+        ? `Peak ${{ne.co2_peak_ppm}} ppm &bull; ${{ne.humidity_mean_pct}}% RH (Score ${{ne.microclimate_score ? ne.microclimate_score.total : '--'}})`
+        : 'Import CSV to backfill past nights';
+
       strip.innerHTML = `
         <div class="kpi" style="padding:10px 12px;"><span class="kpi-lbl">Sleep Efficiency</span><div class="kpi-val" style="font-size:1.2rem;">${{n.sleep_efficiency_pct != null ? Math.round(n.sleep_efficiency_pct) + '%' : '--'}}</div><span class="kpi-sub">${{fmtDur(n.net_sleep_minutes)}} of ${{fmtDur(n.window_minutes)}} in bed</span></div>
         <div class="kpi" style="padding:10px 12px;"><span class="kpi-lbl">Deep Stillness</span><div class="kpi-val" style="font-size:1.2rem;color:var(--emerald);">${{g.has_biometrics ? fmtDur(sm.deep_stillness) : '--'}}</div><span class="kpi-sub">Light sleep: ${{g.has_biometrics ? fmtDur(sm.light_sleep) : '--'}}</span></div>
         <div class="kpi" style="padding:10px 12px;"><span class="kpi-lbl">Restless / Toss-Turn</span><div class="kpi-val" style="font-size:1.2rem;color:var(--amber);">${{g.has_biometrics ? (sm.restless || 0) + 'm' : '--'}}</div><span class="kpi-sub">Motion avg: ${{g.avg_motion_mg != null ? g.avg_motion_mg + ' mg' : 'No accel'}}</span></div>
-        <div class="kpi" style="padding:10px 12px;"><span class="kpi-lbl">Cough / Respiratory</span><div class="kpi-val" style="font-size:1.2rem;color:var(--coral);">${{g.has_biometrics ? g.cough_total + ' bursts' : (g.has_symptom_override ? 'Flu Override' : 'Unmonitored')}}</div><span class="kpi-sub">${{g.has_biometrics ? g.coughs_per_hour + ' coughs/hr &bull; ' + (sm.awake_cough || 0) + 'm awake' : 'Requires v1.2 bedside mic'}}</span></div>
+        <div class="kpi" style="padding:10px 12px;"><span class="kpi-lbl">Cough / Respiratory</span><div class="kpi-val" style="font-size:1.2rem;color:var(--coral);">${{g.has_biometrics ? g.cough_total + ' bursts' : (g.has_symptom_override ? 'Flu Override' : 'Unmonitored')}}</div><span class="kpi-sub">${{g.has_biometrics ? g.coughs_per_hour + ' coughs/hr &bull; ' + (sm.awake_cough || 0) + 'm awake' : 'Dormant daytime / awaits night'}}</span></div>
+        <div class="kpi" style="padding:10px 12px;"><span class="kpi-lbl">Bedroom Air (Aranet4)</span><div class="kpi-val" style="font-size:1.12rem;color:var(--cyan);">${{envCardVal}}</div><span class="kpi-sub">${{envCardSub}}</span></div>
       `;
 
       const note = n.note || {{}};
@@ -651,7 +695,8 @@ def render_dashboard_html(*, api_token_hint: str = "", lan_setup_url: str = "") 
 
       const bins = g.hypnogram_5m || [];
       if (!bins.length) {{ svgWrap.innerHTML = ''; return; }}
-      const W = 820, H = 215, padL = 78, padR = 16, topT = 14, hypH = 96, gapY = 20, spkH = 56;
+      const hasBinEnv = bins.some(b => b.co2_ppm != null);
+      const W = 820, H = hasBinEnv ? 292 : 215, padL = 78, padR = 16, topT = 14, hypH = 96, gapY = 20, spkH = 52;
       const plotW = W - padL - padR;
       const stepX = plotW / bins.length;
       const stageY = {{
@@ -690,13 +735,28 @@ def render_dashboard_html(*, api_token_hint: str = "", lan_setup_url: str = "") 
       svg += `<line x1="${{padL}}" y1="${{spkBaseY}}" x2="${{W - padR}}" y2="${{spkBaseY}}" stroke="#1d3152" stroke-width="1"/>`;
       svg += `<text x="${{padL - 8}}" y="${{spkBaseY - spkH / 2 + 4}}" fill="#fb7185" font-size="10" font-family="monospace" text-anchor="end">Coughs</text>`;
 
+      const envTopY = spkBaseY + 16;
+      const envH = 54;
+      const envBaseY = envTopY + envH;
+      const envCo2Vals = bins.filter(b => b.co2_ppm != null).map(b => b.co2_ppm);
+      const minBinCo2 = envCo2Vals.length ? Math.min(400, ...envCo2Vals) : 400;
+      const maxBinCo2 = envCo2Vals.length ? Math.max(1100, ...envCo2Vals) : 1200;
+      if (hasBinEnv) {{
+        svg += `<line x1="${{padL}}" y1="${{envBaseY}}" x2="${{W - padR}}" y2="${{envBaseY}}" stroke="#1d3152" stroke-width="1"/>`;
+        svg += `<text x="${{padL - 8}}" y="${{envTopY + 16}}" fill="#34d399" font-size="9.5" font-family="monospace" text-anchor="end">CO2 ppm</text>`;
+        svg += `<text x="${{padL - 8}}" y="${{envTopY + 34}}" fill="#38bdf8" font-size="9.5" font-family="monospace" text-anchor="end">RH %</text>`;
+      }}
+
       const maxCoughBin = Math.max(4, ...bins.map(b => b.coughs || 0));
       const maxMotBin = Math.max(40, ...bins.map(b => b.motion_mg || 0));
       let motPts = [];
+      let co2Pts = [];
+      let rhPts = [];
 
       bins.forEach((b, i) => {{
         const x0 = padL + i * stepX;
         const x1 = x0 + stepX;
+        const xm = x0 + stepX / 2;
         const y = stageY[b.stage] || stageY.light_sleep;
         const col = stageColor[b.stage] || '#60a5fa';
         if (prevY !== null && prevY !== y) {{
@@ -710,7 +770,16 @@ def render_dashboard_html(*, api_token_hint: str = "", lan_setup_url: str = "") 
           svg += `<rect x="${{(x0 + 0.5).toFixed(1)}}" y="${{(spkBaseY - bh).toFixed(1)}}" width="${{Math.max(2, stepX - 1).toFixed(1)}}" height="${{bh.toFixed(1)}}" fill="#fb7185" rx="1.5"><title>${{b.hhmm}}: ${{b.coughs}} coughs</title></rect>`;
         }}
         const my = spkBaseY - Math.min(spkH, ((b.motion_mg || 0) / maxMotBin) * spkH);
-        motPts.push(`${{(x0 + stepX / 2).toFixed(1)}},${{my.toFixed(1)}}`);
+        motPts.push(`${{xm.toFixed(1)}},${{my.toFixed(1)}}`);
+
+        if (b.co2_ppm != null) {{
+          const cy = envBaseY - ((b.co2_ppm - minBinCo2) / Math.max(100, maxBinCo2 - minBinCo2)) * envH;
+          co2Pts.push(`${{xm.toFixed(1)}},${{cy.toFixed(1)}}`);
+        }}
+        if (b.humidity_pct != null) {{
+          const hy = envBaseY - (Math.min(100, Math.max(0, b.humidity_pct)) / 100) * envH;
+          rhPts.push(`${{xm.toFixed(1)}},${{hy.toFixed(1)}}`);
+        }}
 
         if (i % Math.max(1, Math.floor(bins.length / 8)) === 0) {{
           svg += `<text x="${{x0.toFixed(1)}}" y="${{H - 6}}" fill="#88a0c4" font-size="10" font-family="monospace" text-anchor="middle">${{b.hhmm}}</text>`;
@@ -719,8 +788,220 @@ def render_dashboard_html(*, api_token_hint: str = "", lan_setup_url: str = "") 
       if (motPts.length > 1 && g.has_biometrics) {{
         svg += `<polyline fill="none" stroke="#818cf8" stroke-width="1.5" opacity="0.85" points="${{motPts.join(' ')}}"/>`;
       }}
+      if (co2Pts.length > 1) {{
+        svg += `<polyline fill="none" stroke="#34d399" stroke-width="1.9" points="${{co2Pts.join(' ')}}"/>`;
+      }}
+      if (rhPts.length > 1) {{
+        svg += `<polyline fill="none" stroke="#38bdf8" stroke-width="1.6" stroke-dasharray="4 3" points="${{rhPts.join(' ')}}"/>`;
+      }}
       svg += `</svg>`;
       svgWrap.innerHTML = svg;
+    }}
+
+    function renderAranetPanel(rep, envHist) {{
+      const kpiEl = document.getElementById('aranetKpiStrip');
+      const chartEl = document.getElementById('aranetChartsWrap');
+      const envOv = (rep && rep.environment) || {{}};
+      const latest = (envHist && envHist.latest) || envOv.latest || null;
+      const series = (envHist && envHist.series && envHist.series.length ? envHist.series : (envOv.series_72h || []));
+      const totalStored = (envHist && envHist.total_stored != null) ? envHist.total_stored : (envOv.total_readings || 0);
+
+      if (!latest && !series.length) {{
+        kpiEl.innerHTML = '';
+        chartEl.innerHTML = `<div style="padding:18px;background:var(--bg-elev);border:1px dashed var(--border-hi);border-radius:10px;font-size:0.83rem;color:var(--muted);">
+          <strong style="color:var(--text)">Waiting for Aranet4 BLE Broadcast or CSV History Import</strong><br>
+          Ensure <em>Smart Home Integration</em> is enabled in your Aranet4 app settings, then click <strong>🔄 Scan BLE Now</strong> above (zero PIN pairing required) — or click <strong>📥 Import Aranet4 CSV</strong> to load up to 10+ days of historical temperature, humidity &amp; CO₂ curves immediately.
+        </div>`;
+        return;
+      }}
+
+      const co2List = series.map(p => p.co2_ppm);
+      const tfList = series.map(p => p.temp_f);
+      const tcList = series.map(p => p.temp_c);
+      const rhList = series.map(p => p.humidity_pct);
+
+      const curCo2 = latest ? latest.co2_ppm : series[series.length - 1].co2_ppm;
+      const curTf = latest ? Number(latest.temp_f) : Number(series[series.length - 1].temp_f);
+      const curTc = latest ? Number(latest.temp_c) : Number(series[series.length - 1].temp_c);
+      const curRh = latest ? latest.humidity_pct : series[series.length - 1].humidity_pct;
+      const curPr = latest ? Number(latest.pressure_hpa || 0) : Number(series[series.length - 1].pressure_hpa || 0);
+      const mc = (latest && latest.microclimate_score) ? latest.microclimate_score : null;
+
+      const co2Col = curCo2 < 800 ? 'var(--emerald)' : (curCo2 < 1000 ? 'var(--cyan)' : (curCo2 < 1400 ? 'var(--amber)' : 'var(--coral)'));
+      const tempOk = curTf >= 63.0 && curTf <= 68.5;
+      const tempCol = tempOk ? 'var(--emerald)' : (curTf <= 72.0 ? 'var(--amber)' : 'var(--coral)');
+      const rhOk = curRh >= 40 && curRh <= 55;
+      const rhCol = rhOk ? 'var(--emerald)' : (curRh >= 34 ? 'var(--amber)' : 'var(--coral)');
+
+      const tDisplay = useCelsius ? `${{curTc.toFixed(1)}}°C` : `${{curTf.toFixed(1)}}°F`;
+      const tAlt = useCelsius ? `${{curTf.toFixed(1)}}°F` : `${{curTc.toFixed(1)}}°C`;
+      const tRange = series.length
+        ? (useCelsius
+            ? `Range ${{Math.min(...tcList).toFixed(1)}}&ndash;${{Math.max(...tcList).toFixed(1)}}°C (ideal 17.2&ndash;20.3°C)`
+            : `Range ${{Math.min(...tfList).toFixed(1)}}&ndash;${{Math.max(...tfList).toFixed(1)}}°F (ideal 63&ndash;68.5°F)`)
+        : 'Sleep zone: 63&ndash;68.5°F';
+
+      kpiEl.innerHTML = `
+        <div class="kpi" style="padding:11px 14px;">
+          <span class="kpi-lbl">CO₂ Concentration</span>
+          <div class="kpi-val" style="font-size:1.4rem;color:${{co2Col}};">${{curCo2}} <span style="font-size:0.82rem;font-weight:600;">ppm</span></div>
+          <span class="kpi-sub">${{co2List.length ? 'Window ' + Math.min(...co2List) + '&ndash;' + Math.max(...co2List) + ' ppm' : 'Target &lt;800&ndash;1000 ppm'}}</span>
+        </div>
+        <div class="kpi" style="padding:11px 14px;">
+          <span class="kpi-lbl">Bedroom Temperature</span>
+          <div class="kpi-val" style="font-size:1.4rem;color:${{tempCol}};">${{tDisplay}} <span style="font-size:0.8rem;color:var(--muted);font-weight:500;">(${{tAlt}})</span></div>
+          <span class="kpi-sub">${{tRange}}</span>
+        </div>
+        <div class="kpi" style="padding:11px 14px;">
+          <span class="kpi-lbl">Relative Humidity</span>
+          <div class="kpi-val" style="font-size:1.4rem;color:${{rhCol}};">${{curRh}}% <span style="font-size:0.82rem;font-weight:600;">RH</span></div>
+          <span class="kpi-sub">${{curRh < 40 ? 'Dry (&lt;40% irritates flu airways)' : 'Airway target 40&ndash;55% RH'}} &bull; ${{rhList.length ? Math.min(...rhList) + '&ndash;' + Math.max(...rhList) + '%' : ''}}</span>
+        </div>
+        <div class="kpi" style="padding:11px 14px;">
+          <span class="kpi-lbl">Sleep Microclimate Score</span>
+          <div class="kpi-val" style="font-size:1.4rem;color:#fff;">${{mc ? mc.total + '/100' : '--'}}</div>
+          <span class="kpi-sub">${{curPr > 0 ? curPr.toFixed(1) + ' hPa &bull; ' : ''}}${{latest && latest.battery_pct >= 0 ? 'Bat ' + latest.battery_pct + '% &bull; ' : ''}}${{totalStored}} 1m samples</span>
+        </div>
+      `;
+
+      function buildMetricSvg(opts) {{
+        const W = 860, H = 152, padL = 58, padR = 18, padT = 18, padB = 26;
+        const plotW = W - padL - padR, plotH = H - padT - padB;
+        const pts = series.length ? series : [{{
+          label: 'Live',
+          hhmm: new Date().toTimeString().slice(0, 5),
+          val: opts.liveVal
+        }}];
+        const vals = series.length ? series.map(opts.getVal) : [opts.liveVal];
+        const minV = Math.min(opts.minFloor, ...vals);
+        const maxV = Math.max(opts.maxCeil, ...vals);
+        const span = Math.max(1e-3, maxV - minV);
+        const yOf = v => padT + plotH - ((v - minV) / span) * plotH;
+        const xOf = idx => pts.length === 1 ? (padL + plotW / 2) : (padL + (idx / (pts.length - 1)) * plotW);
+
+        let s = `<div style="margin-bottom:12px;">` +
+          `<div style="display:flex;justify-content:space-between;align-items:center;font-size:0.74rem;font-family:var(--mono);margin-bottom:3px;">` +
+          `<strong style="color:${{opts.stroke}}">${{opts.title}}</strong>` +
+          `<span style="color:var(--muted)">${{opts.bandLabel}}</span></div>` +
+          `<svg viewBox="0 0 ${{W}} ${{H}}" style="width:100%;min-width:560px;height:auto;background:#08101e;border:1px solid rgba(29,49,82,0.7);border-radius:8px;">`;
+
+        // Optimal sleep zone shaded band
+        if (opts.bandLow != null && opts.bandHigh != null) {{
+          const byTop = yOf(Math.min(maxV, opts.bandHigh));
+          const byBot = yOf(Math.max(minV, opts.bandLow));
+          if (byBot > byTop) {{
+            s += `<rect x="${{padL}}" y="${{byTop.toFixed(1)}}" width="${{plotW}}" height="${{(byBot - byTop).toFixed(1)}}" fill="${{opts.bandFill}}" opacity="0.11"/>`;
+          }}
+        }}
+
+        // Horizontal gridlines (4 ticks)
+        for (let k = 0; k <= 3; k++) {{
+          const gv = minV + (span * k) / 3;
+          const gy = yOf(gv);
+          s += `<line x1="${{padL}}" y1="${{gy.toFixed(1)}}" x2="${{W - padR}}" y2="${{gy.toFixed(1)}}" stroke="#15243d" stroke-width="1"/>`;
+          s += `<text x="${{padL - 7}}" y="${{(gy + 3.5).toFixed(1)}}" fill="#88a0c4" font-size="9.5" font-family="monospace" text-anchor="end">${{opts.fmtTick(gv)}}</text>`;
+        }}
+
+        // Reference threshold lines
+        for (const th of (opts.thresholds || [])) {{
+          if (th.v >= minV && th.v <= maxV) {{
+            const ty = yOf(th.v);
+            s += `<line x1="${{padL}}" y1="${{ty.toFixed(1)}}" x2="${{W - padR}}" y2="${{ty.toFixed(1)}}" stroke="${{th.color}}" stroke-dasharray="4 4" stroke-width="1.2"/>`;
+            s += `<text x="${{W - padR - 4}}" y="${{(ty - 4).toFixed(1)}}" fill="${{th.color}}" font-size="9" font-family="monospace" text-anchor="end">${{th.label}}</text>`;
+          }}
+        }}
+
+        if (pts.length === 1) {{
+          const vy = yOf(vals[0]);
+          const cx = padL + plotW / 2;
+          s += `<line x1="${{padL}}" y1="${{vy.toFixed(1)}}" x2="${{W - padR}}" y2="${{vy.toFixed(1)}}" stroke="${{opts.stroke}}" stroke-width="1.8" stroke-dasharray="6 4" opacity="0.7"/>`;
+          s += `<circle cx="${{cx.toFixed(1)}}" cy="${{vy.toFixed(1)}}" r="5.5" fill="${{opts.stroke}}" stroke="#060b14" stroke-width="1.5"><title>${{pts[0].label}}: ${{opts.fmtTick(vals[0])}}</title></circle>`;
+          s += `<text x="${{cx.toFixed(1)}}" y="${{H - 7}}" fill="#88a0c4" font-size="10" font-family="monospace" text-anchor="middle">${{pts[0].label || pts[0].hhmm}} (live BLE capture started — 1m curve builds automatically)</text>`;
+        }} else {{
+          const coords = vals.map((v, i) => [xOf(i), yOf(v)]);
+          const poly = coords.map(c => `${{c[0].toFixed(1)}},${{c[1].toFixed(1)}}`).join(' ');
+          const area = `${{coords[0][0].toFixed(1)}},${{(padT + plotH).toFixed(1)}} ` + poly + ` ${{coords[coords.length - 1][0].toFixed(1)}},${{(padT + plotH).toFixed(1)}}`;
+          s += `<polygon points="${{area}}" fill="${{opts.stroke}}" opacity="0.13"/>`;
+          s += `<polyline fill="none" stroke="${{opts.stroke}}" stroke-width="2.2" points="${{poly}}"/>`;
+          const dotStride = Math.max(1, Math.floor(pts.length / 48));
+          const lblStep = Math.max(1, Math.floor(pts.length / 7));
+          coords.forEach((c, i) => {{
+            const p = pts[i];
+            if (i % dotStride === 0 || i === pts.length - 1) {{
+              const tip = `${{p.label}}: ${{p.co2_ppm}} ppm CO2 | ${{useCelsius ? Number(p.temp_c).toFixed(1) + '°C' : Number(p.temp_f).toFixed(1) + '°F'}} | ${{p.humidity_pct}}% RH`;
+              s += `<circle cx="${{c[0].toFixed(1)}}" cy="${{c[1].toFixed(1)}}" r="${{i === pts.length - 1 ? 4.2 : 2.6}}" fill="${{opts.stroke}}"><title>${{tip}}</title></circle>`;
+            }}
+            if (i % lblStep === 0 || i === pts.length - 1) {{
+              s += `<text x="${{c[0].toFixed(1)}}" y="${{H - 7}}" fill="#88a0c4" font-size="9.5" font-family="monospace" text-anchor="middle">${{p.label}}</text>`;
+            }}
+          }});
+        }}
+        s += `</svg></div>`;
+        return s;
+      }}
+
+      const co2Svg = buildMetricSvg({{
+        title: 'CO₂ Concentration (ppm)',
+        bandLabel: 'Optimal Sleep Ventilation < 800 ppm (Stuffy > 1000 ppm)',
+        stroke: '#34d399',
+        bandLow: 400,
+        bandHigh: 800,
+        bandFill: '#34d399',
+        minFloor: 400,
+        maxCeil: 1200,
+        liveVal: curCo2,
+        getVal: p => p.co2_ppm,
+        fmtTick: v => Math.round(v) + '',
+        thresholds: [
+          {{ v: 1000, color: '#fbbf24', label: '1000 ppm ventilation threshold' }},
+          {{ v: 1400, color: '#fb7185', label: '1400 ppm poor air' }}
+        ]
+      }});
+
+      const tempSvg = buildMetricSvg(useCelsius ? {{
+        title: 'Bedroom Temperature (°C)',
+        bandLabel: 'Optimal Core-Cooling Sleep Zone: 17.2°C – 20.3°C',
+        stroke: '#fbbf24',
+        bandLow: 17.2,
+        bandHigh: 20.3,
+        bandFill: '#34d399',
+        minFloor: 15.5,
+        maxCeil: 24.5,
+        liveVal: curTc,
+        getVal: p => Number(p.temp_c),
+        fmtTick: v => v.toFixed(1) + '°',
+        thresholds: [{{ v: 20.3, color: '#34d399', label: '20.3°C upper sleep target' }}]
+      }} : {{
+        title: 'Bedroom Temperature (°F)',
+        bandLabel: 'Optimal Core-Cooling Sleep Zone: 63.0°F – 68.5°F',
+        stroke: '#fbbf24',
+        bandLow: 63.0,
+        bandHigh: 68.5,
+        bandFill: '#34d399',
+        minFloor: 60.0,
+        maxCeil: 76.0,
+        liveVal: curTf,
+        getVal: p => Number(p.temp_f),
+        fmtTick: v => v.toFixed(1) + '°',
+        thresholds: [{{ v: 68.5, color: '#34d399', label: '68.5°F upper sleep target' }}]
+      }});
+
+      const rhSvg = buildMetricSvg({{
+        title: 'Relative Humidity (% RH)',
+        bandLabel: 'Optimal Airway & Mucosal Comfort Zone: 40% – 55% RH',
+        stroke: '#38bdf8',
+        bandLow: 40,
+        bandHigh: 55,
+        bandFill: '#38bdf8',
+        minFloor: 20,
+        maxCeil: 65,
+        liveVal: curRh,
+        getVal: p => p.humidity_pct,
+        fmtTick: v => Math.round(v) + '%',
+        thresholds: [{{ v: 40, color: '#fb7185', label: '40% dry-air cough threshold' }}]
+      }});
+
+      chartEl.innerHTML = co2Svg + tempSvg + rhSvg;
     }}
 
     function renderDurationChart(rep) {{
@@ -824,8 +1105,12 @@ def render_dashboard_html(*, api_token_hint: str = "", lan_setup_url: str = "") 
         const g = n.granular || {{}};
         const effTxt = n.sleep_efficiency_pct != null ? ` <span style="color:var(--muted);font-size:0.72rem;">(${{Math.round(n.sleep_efficiency_pct)}}%)</span>` : '';
         const coughBadge = g.has_biometrics && g.cough_total > 0 ? ` <span style="color:var(--coral)">&bull; ${{g.cough_total}} coughs</span>` : '';
-        const tierLbl = g.has_biometrics ? '<span style="color:var(--emerald)">Actigraphy+Cough</span>' :
-          (g.has_symptom_override ? '<span style="color:var(--coral)">Flu/Manual Override</span>' : '<span style="color:var(--muted)">PC-Only Unverified</span>');
+        const ne = n.environment || {{}};
+        const envBadge = ne.has_env
+          ? `<div style="color:var(--cyan);font-size:0.7rem;">🌿 ${{ne.co2_mean_ppm}}ppm &bull; ${{useCelsius ? ne.temp_mean_c + '°C' : ne.temp_mean_f + '°F'}} &bull; ${{ne.humidity_mean_pct}}%</div>`
+          : '';
+        const tierLbl = (g.has_biometrics ? '<span style="color:var(--emerald)">Actigraphy+Cough</span>' :
+          (g.has_symptom_override ? '<span style="color:var(--coral)">Flu/Manual Override</span>' : '<span style="color:var(--muted)">PC-Only Unverified</span>')) + envBadge;
         return `<tr style="cursor:pointer" onclick='openNoteModal(${{JSON.stringify(n).replace(/'/g, "&#39;")}})'>
           <td style="font-family:var(--mono)"><strong>${{n.night_date}}</strong> <span style="color:var(--muted)">${{n.weekday}}</span></td>
           <td style="font-family:var(--mono)">${{n.sleep_start_hhmm}}</td>
@@ -919,6 +1204,74 @@ def render_dashboard_html(*, api_token_hint: str = "", lan_setup_url: str = "") 
     }});
 
     document.getElementById('daysSelect').addEventListener('change', loadDashboard);
+    document.getElementById('envHoursSelect').addEventListener('change', loadDashboard);
+
+    document.getElementById('btnTempUnit').addEventListener('click', () => {{
+      useCelsius = !useCelsius;
+      localStorage.setItem('somnus_use_celsius', useCelsius ? '1' : '0');
+      if (currentReport) {{
+        renderGranularInspector(currentReport);
+        renderAranetPanel(currentReport, currentEnvHistory);
+        renderTable(currentReport);
+      }}
+      loadDashboard();
+    }});
+
+    document.getElementById('btnAranetScan').addEventListener('click', async () => {{
+      const msg = document.getElementById('aranetStatusMsg');
+      msg.style.display = 'block';
+      msg.style.color = 'var(--cyan)';
+      msg.textContent = 'Scanning passive BLE (0x0702) for nearby Aranet4...';
+      try {{
+        const res = await fetch('/api/v1/aranet/scan', {{ method: 'POST', headers: apiHeaders() }});
+        const j = await res.json();
+        if (res.ok && j.latest) {{
+          msg.style.color = 'var(--emerald)';
+          msg.textContent = `✓ Live BLE captured from ${{j.latest.device_name}}: ${{j.latest.co2_ppm}} ppm CO2, ${{Number(j.latest.temp_f).toFixed(1)}}°F (${{Number(j.latest.temp_c).toFixed(1)}}°C), ${{j.latest.humidity_pct}}% RH`;
+        }} else {{
+          msg.style.color = 'var(--amber)';
+          msg.textContent = 'No new BLE advertisement caught in 3.2s window — verify Aranet4 is nearby with Smart Home Integration enabled.';
+        }}
+      }} catch (err) {{
+        msg.style.color = 'var(--coral)';
+        msg.textContent = 'BLE scan request failed.';
+      }}
+      loadDashboard();
+    }});
+
+    document.getElementById('btnAranetImport').addEventListener('click', () => {{
+      document.getElementById('aranetCsvInput').click();
+    }});
+
+    document.getElementById('aranetCsvInput').addEventListener('change', async (e) => {{
+      const file = e.target.files && e.target.files[0];
+      if (!file) return;
+      const msg = document.getElementById('aranetStatusMsg');
+      msg.style.display = 'block';
+      msg.style.color = 'var(--cyan)';
+      msg.textContent = `Importing ${{file.name}}...`;
+      try {{
+        const csvText = await file.text();
+        const res = await fetch('/api/v1/aranet/import', {{
+          method: 'POST',
+          headers: apiHeaders(),
+          body: JSON.stringify({{ csv: csvText }})
+        }});
+        const j = await res.json();
+        if (res.ok && j.ok) {{
+          msg.style.color = 'var(--emerald)';
+          msg.textContent = `✓ Imported ${{j.imported}} historical Aranet4 readings (${{j.total_stored}} total samples stored) — charts & nightly sleep logs updated!`;
+        }} else {{
+          msg.style.color = 'var(--coral)';
+          msg.textContent = 'Could not parse CSV — export directly from the Aranet4 app history menu.';
+        }}
+      }} catch (err) {{
+        msg.style.color = 'var(--coral)';
+        msg.textContent = 'CSV upload failed.';
+      }}
+      e.target.value = '';
+      loadDashboard();
+    }});
 
     // Passive mobile PWA visibility check-in when opened on an Android device
     if (/Android/i.test(navigator.userAgent || '') && API_TOKEN) {{

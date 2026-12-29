@@ -1,6 +1,6 @@
 # Somnus Fuse (`somnus-fuse`)
 
-Zero-touch passive **Linux Desktop (Wayland / X11) + Android Phone** circadian sleep habit monitor, sensor-fusion analyzer, and interactive local HTML/PWA observatory (`GPL-3.0-or-later`).
+Zero-touch passive **Linux Desktop (Wayland / X11) + Android Phone + Aranet4 Air Quality** circadian sleep habit monitor, sensor-fusion analyzer, and interactive local HTML/PWA observatory (`GPL-3.0-or-later`).
 
 ## Why Multi-Device Sensor Fusion?
 
@@ -15,6 +15,10 @@ Desktop-only idle trackers overestimate sleep whenever you put your PC monitors 
 - **Android Phone Zero-Touch Bedside Actigraphy & Acoustic Cough DSP App (`/apk` & `/setup`):**
   - **All-in-One 53 KB Native Android APK (`android-app/`, Android 11–16+):** Single link `http://<PC_IP>:8940/apk` installs the zero-dependency Java companion app (`com.yuup.somnusfuse`). On first launch on home Wi-Fi, it auto-discovers your PC (`/api/v1/auto-pair`), starts a persistent bedside sensor service tracking **1-minute Accelerometer Mattress/Nightstand Actigraphy** (`motion_mg` & toss/turn peaks), **Ambient Bedroom Illumination (`lux`)**, **Privacy-Safe In-RAM Acoustic Cough-Burst DSP** (`16 kHz` zero-recording transient/ZCR detector extracting only cough counts, noise floor dBFS & disturbed seconds), plus all 5 screen/power broadcasts (with a 12-hour 720-epoch offline buffer and `BOOT_COMPLETED` auto-resume).
   - **6-Stage Granular Hypnogram & Honest Confidence Tiers:** Classifies every overnight minute into `Deep Stillness`, `Light Sleep`, `Restless / Toss-Turn`, `Awake — Coughing / Respiratory Disruption`, `Awake — Device Active`, or `PC-Only Unverified` (never disguising unverified PC display-off windows as solid verified sleep), with symptom/duration overrides for pre-sensor illness nights.
+- **Aranet4 Bedroom Microclimate & Air Quality Fusion (`CO₂ ppm`, `Temperature °F/°C`, `Relative Humidity %`, `Pressure hPa`):**
+  - **Zero-Pairing Passive BLE Collector (`0x0702`):** Automatically decodes 1-minute SAF Tehnika Smart Home BLE advertisements over BlueZ D-Bus (`Transport='le'`, zero PIN pairing, zero GATT connection battery drain, and zero A2DP Bluetooth headphone interference).
+  - **1-Click Historical CSV Backfill & JSON Webhook:** Import 10+ days of exported Aranet4 Android/iOS `.csv` logs directly in the web UI (`POST /api/v1/aranet/import` or `somnus-fuse aranet-import <file.csv>`) or push readings via `POST /api/v1/aranet/reading`.
+  - **Synchronized Sleep + Air Quality Charts & Microclimate Scoring:** Interactive multi-window SVG time-series graphs (`24h / 72h / 7d / 14d`) with shaded optimal sleep bands (`<800 ppm` CO₂ ventilation, `63–68.5°F` / `17.2–20.3°C` thermal core-cooling zone, `40–55% RH` respiratory mucosal comfort zone), 5-minute hypnogram CO₂/RH overlays aligned directly beneath nocturnal cough spikes, and a `0–100` Bedroom Microclimate Score.
 - **Circadian Sleep Inference & Habit Diagnostics:**
   - **16:00 → 16:00 Circadian Windowing & Vector Circular Statistics:** Properly averages midnight-crossing bedtimes (`23:30` + `00:30` → `00:00 ± 30m` via unit-circle vector mean & angular SD).
   - **Overnight Episode Stitching (`WASO`) vs Micro-Glances:** Separates brief `<90s` lock-screen clock checks from sustained mid-sleep awakenings (`WASO`), stitching fragmented nocturnal blocks into unified overnight episodes while logging secondary afternoon quiet blocks (`45–210m`) as **Daytime Naps**.
@@ -33,7 +37,9 @@ cd somnus-fuse
 ### CLI Commands
 
 ```bash
-somnus-fuse status                      # Show live PC state, Android link status & event counts
+somnus-fuse status                      # Show live PC state, Android link, Aranet4 BLE & event counts
+somnus-fuse aranet-scan                 # Immediate passive BLE scan for nearby Aranet4 (0x0702)
+somnus-fuse aranet-import history.csv   # Backfill exported Aranet4 app CSV history into SQLite
 somnus-fuse backfill --days 45          # Backfill historical systemd idle-watcher logs
 somnus-fuse report --days 30            # Print Markdown sleep habits report (saves to ~/.local/share/somnus-fuse/reports/)
 somnus-fuse report --format json        # Emit full structured JSON telemetry & nightly arrays

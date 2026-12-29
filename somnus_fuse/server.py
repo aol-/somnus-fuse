@@ -15,8 +15,9 @@ from typing import Any
 from urllib.parse import parse_qs, quote, urlparse
 
 from . import __version__
-from .analyzer import analyze_sleep_history, render_markdown_report
+from .analyzer import analyze_sleep_history, downsample_env_series, render_markdown_report
 from .android_templates import build_pwa_manifest, build_tasker_profile_xml, build_termux_agent_script
+from .aranet4 import Aranet4Monitor, compute_microclimate_score, parse_aranet4_csv
 from .collectors import LivePCMonitor, normalize_phone_webhook, probe_pc_live_state
 from .config import detect_lan_ip, save_config
 from .db import SomnusDB
@@ -64,6 +65,7 @@ class SomnusDaemon:
         self.db = db
         self.cfg = cfg
         self.pc_monitor = LivePCMonitor(db)
+        self.aranet_monitor = Aranet4Monitor(db)
         self._stop_event = threading.Event()
         self.last_pc_probe: dict[str, Any] = {}
         self.notifier = PairingNotifier(db, cfg, self.setup_url_with_key)
@@ -111,6 +113,11 @@ class SomnusDaemon:
                     self.notifier.check_daily_unpaired_reminder()
                 except Exception:
                     pass
+                if bool(self.cfg.get("aranet4_ble_enabled", True)):
+                    try:
+                        self.aranet_monitor.step()
+                    except Exception:
+                        pass
                 self._stop_event.wait(poll_sec)
 
         t = threading.Thread(target=_loop, name="somnus-pc-poller", daemon=True)
@@ -211,11 +218,16 @@ def make_handler(daemon: SomnusDaemon) -> type[BaseHTTPRequestHandler]:
         def do_HEAD(self) -> None:
             self.do_GET()
 
-        def _read_json_body(self) -> dict[str, Any]:
+        def _read_raw_body(self, max_bytes: int = 8_388_608) -> bytes:
             length = int(self.headers.get("Content-Length") or 0)
-            if length <= 0 or length > 262_144:
+            if length <= 0 or length > max_bytes:
+                return b""
+            return self.rfile.read(length)
+
+        def _read_json_body(self) -> dict[str, Any]:
+            raw = self._read_raw_body(max_bytes=524_288)
+            if not raw:
                 return {}
-            raw = self.rfile.read(length)
             try:
                 parsed = json.loads(raw.decode("utf-8"))
                 return parsed if isinstance(parsed, dict) else {}
@@ -371,6 +383,16 @@ def make_handler(daemon: SomnusDaemon) -> type[BaseHTTPRequestHandler]:
                 recent = daemon.db.query_events(limit=20, descending=True)
                 counts = daemon.db.event_counts()
                 counts["epochs"] = daemon.db.epoch_count()
+                counts["env_readings"] = daemon.db.env_count()
+                latest_env = daemon.db.get_latest_env_reading()
+                if latest_env is not None:
+                    latest_env = dict(latest_env)
+                    latest_env["microclimate_score"] = compute_microclimate_score(
+                        int(latest_env["co2_ppm"]),
+                        float(latest_env["temp_f"]),
+                        int(latest_env["humidity_pct"]),
+                    )
+                aranet_seen = daemon.db.get_meta("aranet4_last_seen_at")
                 self._send_json(
                     HTTPStatus.OK,
                     {
@@ -386,10 +408,54 @@ def make_handler(daemon: SomnusDaemon) -> type[BaseHTTPRequestHandler]:
                             "last_summary": last_summary,
                             "biometric_epochs": counts["epochs"],
                         },
+                        "aranet4": {
+                            "connected": latest_env is not None,
+                            "last_seen_at": int(aranet_seen) if aranet_seen else None,
+                            "total_readings": counts["env_readings"],
+                            "latest": latest_env,
+                        },
                         "counts": counts,
                         "recent_events": recent,
                     },
                 )
+                return
+
+            if path == "/api/v1/aranet/history":
+                hours = max(1, min(720, int(query.get("hours", ["72"])[0] or 72)))
+                now_ts = int(time.time())
+                raw_rows = daemon.db.query_env_readings(now_ts - hours * 3600, now_ts + 60)
+                latest_env = daemon.db.get_latest_env_reading()
+                if latest_env is not None:
+                    latest_env = dict(latest_env)
+                    latest_env["microclimate_score"] = compute_microclimate_score(
+                        int(latest_env["co2_ppm"]),
+                        float(latest_env["temp_f"]),
+                        int(latest_env["humidity_pct"]),
+                    )
+                self._send_json(
+                    HTTPStatus.OK,
+                    {
+                        "ok": True,
+                        "hours": hours,
+                        "total_in_window": len(raw_rows),
+                        "total_stored": daemon.db.env_count(),
+                        "latest": latest_env,
+                        "series": downsample_env_series(raw_rows, max_points=320),
+                    },
+                )
+                return
+
+            if path == "/api/v1/aranet/scan":
+                found = daemon.aranet_monitor.step(force=True)
+                latest_env = daemon.db.get_latest_env_reading()
+                if latest_env is not None:
+                    latest_env = dict(latest_env)
+                    latest_env["microclimate_score"] = compute_microclimate_score(
+                        int(latest_env["co2_ppm"]),
+                        float(latest_env["temp_f"]),
+                        int(latest_env["humidity_pct"]),
+                    )
+                self._send_json(HTTPStatus.OK, {"ok": True, "found": len(found), "latest": latest_env})
                 return
 
             if path == "/api/v1/report":
@@ -416,6 +482,41 @@ def make_handler(daemon: SomnusDaemon) -> type[BaseHTTPRequestHandler]:
             parsed = urlparse(self.path)
             path = parsed.path.rstrip("/") or "/"
             query = parse_qs(parsed.query)
+
+            if path == "/api/v1/aranet/import":
+                if not self._is_authorized_read(query):
+                    self._send_json(HTTPStatus.UNAUTHORIZED, {"ok": False, "error": "unauthorized"})
+                    return
+                raw_body = self._read_raw_body(max_bytes=8_388_608)
+                if not raw_body:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "empty_or_oversized_body"})
+                    return
+                text = raw_body.decode("utf-8", errors="replace")
+                dev_name = str(daemon.db.get_meta("aranet4_device_name") or "Aranet4")
+                ctype = (self.headers.get("Content-Type") or "").lower()
+                if "application/json" in ctype or text.lstrip().startswith("{"):
+                    try:
+                        j = json.loads(text)
+                        csv_text = str(j.get("csv") or "")
+                        if j.get("device_name"):
+                            dev_name = str(j["device_name"])[:48]
+                    except json.JSONDecodeError:
+                        csv_text = text
+                else:
+                    csv_text = text
+                rows = parse_aranet4_csv(csv_text, device_name=dev_name)
+                imported = daemon.db.upsert_env_readings(rows)
+                self._send_json(
+                    HTTPStatus.OK,
+                    {
+                        "ok": True,
+                        "parsed": len(rows),
+                        "imported": imported,
+                        "total_stored": daemon.db.env_count(),
+                    },
+                )
+                return
+
             body = self._read_json_body()
 
             if path in ("/api/v1/phone/event", "/api/v1/phone/ping", "/api/v1/phone/webhook"):
@@ -426,8 +527,25 @@ def make_handler(daemon: SomnusDaemon) -> type[BaseHTTPRequestHandler]:
                 self._handle_phone_epochs(query, body)
                 return
 
+            if path == "/api/v1/aranet/reading":
+                self._handle_aranet_reading(query, body)
+                return
+
             if not self._is_authorized_read(query):
                 self._send_json(HTTPStatus.UNAUTHORIZED, {"ok": False, "error": "unauthorized"})
+                return
+
+            if path == "/api/v1/aranet/scan":
+                found = daemon.aranet_monitor.step(force=True)
+                latest_env = daemon.db.get_latest_env_reading()
+                if latest_env is not None:
+                    latest_env = dict(latest_env)
+                    latest_env["microclimate_score"] = compute_microclimate_score(
+                        int(latest_env["co2_ppm"]),
+                        float(latest_env["temp_f"]),
+                        int(latest_env["humidity_pct"]),
+                    )
+                self._send_json(HTTPStatus.OK, {"ok": True, "found": len(found), "latest": latest_env})
                 return
 
             if path == "/api/v1/notes":
@@ -527,6 +645,23 @@ def make_handler(daemon: SomnusDaemon) -> type[BaseHTTPRequestHandler]:
                     "payload": {"epochs": upserted, "coughs": total_coughs},
                 }
             )
+            self._send_json(HTTPStatus.OK, {"ok": True, "upserted": upserted})
+
+        def _handle_aranet_reading(self, query: dict[str, list[str]], body: dict[str, Any]) -> None:
+            tok = self._extract_token(query) or str(body.get("token") or "")
+            if not (_is_loopback(self._client_ip()) or daemon.check_token(tok)):
+                self._send_json(HTTPStatus.UNAUTHORIZED, {"ok": False, "error": "invalid_token"})
+                return
+            raw_list = body.get("readings")
+            if isinstance(raw_list, list):
+                items = [x for x in raw_list if isinstance(x, dict)]
+            elif isinstance(body, dict) and "co2_ppm" in body:
+                items = [body]
+            else:
+                items = []
+            upserted = daemon.db.upsert_env_readings(items[:2880])
+            if upserted > 0:
+                daemon.db.set_meta("aranet4_last_seen_at", str(int(time.time())))
             self._send_json(HTTPStatus.OK, {"ok": True, "upserted": upserted})
 
     return Handler

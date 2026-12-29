@@ -11,6 +11,7 @@ from pathlib import Path
 from . import __version__
 from .analyzer import analyze_sleep_history, render_markdown_report
 from .android_templates import build_android_endpoints
+from .aranet4 import Aranet4Monitor, compute_microclimate_score, parse_aranet4_csv
 from .collectors import backfill_from_journal, normalize_phone_webhook, probe_pc_live_state
 from .config import detect_lan_ip, get_data_dir, load_config, save_config
 from .db import SomnusDB
@@ -49,6 +50,13 @@ def build_parser() -> argparse.ArgumentParser:
     p_ing = sub.add_parser("record-phone", help="Manually record a phone event from CLI/SSH")
     p_ing.add_argument("event", help="Event type (unlock, screen_off, charging_on, charging_off, alarm)")
     p_ing.add_argument("--battery", type=int, help="Battery percentage")
+
+    p_ascan = sub.add_parser("aranet-scan", help="Scan passive BLE for nearby Aranet4 (0x0702) and store reading")
+    p_ascan.add_argument("--json", action="store_true", help="Emit JSON output")
+
+    p_aimp = sub.add_parser("aranet-import", help="Import historical Aranet4 app CSV export into SQLite")
+    p_aimp.add_argument("csv_file", help="Path to exported Aranet4 .csv file")
+    p_aimp.add_argument("--device-name", default="Aranet4", help="Device label (default: Aranet4)")
 
     return p
 
@@ -116,6 +124,9 @@ def main(argv: list[str] | None = None) -> int:
         port = int(cfg["port"])
         paired_at = db.get_meta("phone_paired_at")
         last_ph = db.get_meta("last_phone_event_at")
+        latest_env = db.get_latest_env_reading()
+        counts["epochs"] = db.epoch_count()
+        counts["env_readings"] = db.env_count()
         payload = {
             "version": __version__,
             "dashboard_url": f"http://127.0.0.1:{port}/",
@@ -124,6 +135,7 @@ def main(argv: list[str] | None = None) -> int:
             "phone_paired": bool(paired_at),
             "phone_paired_at": int(paired_at) if paired_at else None,
             "last_phone_event_at": int(last_ph) if last_ph else None,
+            "aranet4_latest": latest_env,
             "counts": counts,
         }
         if args.json:
@@ -131,12 +143,25 @@ def main(argv: list[str] | None = None) -> int:
         else:
             pc_lbl = "DISPLAYS ASLEEP" if pc["display_asleep"] else f"AWAKE (idle={pc['idle_ms']}ms, media={pc['media_apps']})"
             ph_lbl = "CONNECTED" if paired_at else "UNPAIRED (awaiting 1-tap Android setup)"
+            if latest_env:
+                ar_lbl = (
+                    f"{latest_env['device_name']} — {latest_env['co2_ppm']} ppm CO2, "
+                    f"{latest_env['temp_f']:.1f}°F ({latest_env['temp_c']:.1f}°C), "
+                    f"{latest_env['humidity_pct']}% RH, {latest_env['pressure_hpa']:.1f} hPa "
+                    f"({counts['env_readings']} readings)"
+                )
+            else:
+                ar_lbl = "NO SAMPLES YET (run `somnus-fuse aranet-scan` or enable Smart Home Integration)"
             print(f"Somnus Fuse v{__version__}")
             print(f"  Desktop Dashboard : {payload['dashboard_url']}")
             print(f"  Android Setup URL : {payload['android_setup_url']}")
             print(f"  PC Live State     : {pc_lbl}")
             print(f"  Android Phone     : {ph_lbl}")
-            print(f"  Stored Events     : {counts['total']} total ({counts['pc']} PC, {counts['phone']} Phone)")
+            print(f"  Aranet4 Sensor    : {ar_lbl}")
+            print(
+                f"  Stored Events     : {counts['total']} total ({counts['pc']} PC, {counts['phone']} Phone, "
+                f"{counts['epochs']} 1m epochs, {counts['env_readings']} Aranet4)"
+            )
         return 0
 
     if cmd == "pair-url":
@@ -171,6 +196,37 @@ def main(argv: list[str] | None = None) -> int:
             db.set_meta("phone_paired_at", str(norm["ts"]))
         db.set_meta("last_phone_event_at", str(norm["ts"]))
         print(f"Recorded phone event: {norm['kind']} ({norm['detail']})")
+        return 0
+
+    if cmd == "aranet-scan":
+        mon = Aranet4Monitor(db)
+        readings = mon.step(force=True)
+        latest = db.get_latest_env_reading()
+        if args.json:
+            print(json.dumps({"found": len(readings), "readings": readings, "latest": latest}, indent=2))
+            return 0 if readings else 1
+        if not readings:
+            print("[somnus-fuse] No Aranet4 BLE 0x0702 broadcast detected (ensure Smart Home Integration is ON and in BLE range).")
+            return 1
+        for r in readings:
+            mc = compute_microclimate_score(int(r["co2_ppm"]), float(r["temp_f"]), int(r["humidity_pct"]))
+            print(
+                f"[somnus-fuse] {r['device_name']}: {r['co2_ppm']} ppm CO2 | "
+                f"{r['temp_f']:.2f}°F ({r['temp_c']:.2f}°C) | {r['humidity_pct']}% RH | "
+                f"{r['pressure_hpa']:.1f} hPa | Battery {r['battery_pct']}% | "
+                f"Microclimate Score {mc['total']}/100"
+            )
+        return 0
+
+    if cmd == "aranet-import":
+        csv_path = Path(args.csv_file).expanduser()
+        if not csv_path.is_file():
+            print(f"[somnus-fuse] CSV file not found: {csv_path}", file=sys.stderr)
+            return 1
+        dev_name = db.get_meta("aranet4_device_name") or args.device_name
+        rows = parse_aranet4_csv(csv_path.read_text(encoding="utf-8", errors="replace"), device_name=dev_name)
+        imported = db.upsert_env_readings(rows)
+        print(f"[somnus-fuse] Imported {imported} Aranet4 1-minute readings from {csv_path} (total stored: {db.env_count()}).")
         return 0
 
     save_config(cfg)

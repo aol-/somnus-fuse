@@ -53,6 +53,21 @@ CREATE TABLE IF NOT EXISTS minute_epochs (
 
 CREATE INDEX IF NOT EXISTS idx_minute_epochs_ts ON minute_epochs(minute_ts);
 
+CREATE TABLE IF NOT EXISTS env_readings (
+    minute_ts INTEGER PRIMARY KEY,
+    ts INTEGER NOT NULL,
+    device_name TEXT NOT NULL DEFAULT 'Aranet4',
+    co2_ppm INTEGER NOT NULL,
+    temp_c REAL NOT NULL,
+    temp_f REAL NOT NULL,
+    humidity_pct INTEGER NOT NULL,
+    pressure_hpa REAL NOT NULL DEFAULT 0.0,
+    battery_pct INTEGER NOT NULL DEFAULT -1,
+    source TEXT NOT NULL DEFAULT 'ble_adv'
+);
+
+CREATE INDEX IF NOT EXISTS idx_env_readings_ts ON env_readings(minute_ts);
+
 CREATE TABLE IF NOT EXISTS meta (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
@@ -388,6 +403,100 @@ class SomnusDB:
             conn = self._connect()
             try:
                 return int(conn.execute("SELECT COUNT(*) AS c FROM minute_epochs").fetchone()["c"])
+            finally:
+                conn.close()
+
+    def upsert_env_readings(self, rows: list[dict[str, Any]]) -> int:
+        if not rows:
+            return 0
+        count = 0
+        with self._lock:
+            conn = self._connect()
+            try:
+                for r in rows:
+                    raw_ts = int(float(r.get("ts") or r.get("minute_ts") or datetime.now().timestamp()))
+                    m_ts = int(r.get("minute_ts") or ((raw_ts // 60) * 60))
+                    m_ts = (m_ts // 60) * 60
+                    co2 = int(round(float(r["co2_ppm"])))
+                    if co2 <= 0 or co2 > 15000:
+                        continue
+                    if "temp_c" in r and r["temp_c"] is not None:
+                        tc = float(r["temp_c"])
+                        tf = float(r.get("temp_f") if r.get("temp_f") is not None else (tc * 9.0 / 5.0 + 32.0))
+                    else:
+                        tf = float(r["temp_f"])
+                        tc = (tf - 32.0) * 5.0 / 9.0
+                    hum = max(0, min(100, int(round(float(r["humidity_pct"])))))
+                    press = float(r.get("pressure_hpa") or 0.0)
+                    bat = int(r.get("battery_pct") if r.get("battery_pct") is not None else -1)
+                    dev = str(r.get("device_name") or "Aranet4")[:48]
+                    src = str(r.get("source") or "ble_adv")[:24]
+                    conn.execute(
+                        """
+                        INSERT INTO env_readings (
+                            minute_ts, ts, device_name, co2_ppm, temp_c, temp_f,
+                            humidity_pct, pressure_hpa, battery_pct, source
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        ON CONFLICT(minute_ts) DO UPDATE SET
+                            ts = excluded.ts,
+                            device_name = excluded.device_name,
+                            co2_ppm = excluded.co2_ppm,
+                            temp_c = excluded.temp_c,
+                            temp_f = excluded.temp_f,
+                            humidity_pct = excluded.humidity_pct,
+                            pressure_hpa = CASE WHEN excluded.pressure_hpa > 0 THEN excluded.pressure_hpa ELSE env_readings.pressure_hpa END,
+                            battery_pct = CASE WHEN excluded.battery_pct >= 0 THEN excluded.battery_pct ELSE env_readings.battery_pct END,
+                            source = excluded.source
+                        """,
+                        (m_ts, raw_ts, dev, co2, round(tc, 2), round(tf, 2), hum, round(press, 1), bat, src),
+                    )
+                    count += 1
+                conn.commit()
+            finally:
+                conn.close()
+        return count
+
+    def query_env_readings(self, start_ts: int, end_ts: int) -> list[dict[str, Any]]:
+        s_m = (int(start_ts) // 60) * 60
+        e_m = ((int(end_ts) + 59) // 60) * 60
+        with self._lock:
+            conn = self._connect()
+            try:
+                rows = conn.execute(
+                    """
+                    SELECT minute_ts, ts, device_name, co2_ppm, temp_c, temp_f,
+                           humidity_pct, pressure_hpa, battery_pct, source
+                    FROM env_readings
+                    WHERE minute_ts >= ? AND minute_ts <= ?
+                    ORDER BY minute_ts ASC
+                    """,
+                    (s_m, e_m),
+                ).fetchall()
+                return [dict(r) for r in rows]
+            finally:
+                conn.close()
+
+    def get_latest_env_reading(self) -> dict[str, Any] | None:
+        with self._lock:
+            conn = self._connect()
+            try:
+                row = conn.execute(
+                    """
+                    SELECT minute_ts, ts, device_name, co2_ppm, temp_c, temp_f,
+                           humidity_pct, pressure_hpa, battery_pct, source
+                    FROM env_readings
+                    ORDER BY minute_ts DESC LIMIT 1
+                    """
+                ).fetchone()
+                return dict(row) if row else None
+            finally:
+                conn.close()
+
+    def env_count(self) -> int:
+        with self._lock:
+            conn = self._connect()
+            try:
+                return int(conn.execute("SELECT COUNT(*) AS c FROM env_readings").fetchone()["c"])
             finally:
                 conn.close()
 

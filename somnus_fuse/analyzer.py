@@ -7,6 +7,7 @@ import statistics
 from datetime import date, datetime, time as dtime, timedelta
 from typing import Any
 
+from .aranet4 import compute_microclimate_score
 from .db import SomnusDB
 
 # Per-minute slot bitflags
@@ -254,6 +255,215 @@ def _compute_sleep_score(
     }
 
 
+def _lookup_env_near(env_map: dict[int, dict[str, Any]], minute_ts: int, max_gap_min: int = 5) -> dict[str, Any] | None:
+    if not env_map:
+        return None
+    if minute_ts in env_map:
+        return env_map[minute_ts]
+    for delta in range(1, max_gap_min + 1):
+        if (minute_ts - delta * 60) in env_map:
+            return env_map[minute_ts - delta * 60]
+        if (minute_ts + delta * 60) in env_map:
+            return env_map[minute_ts + delta * 60]
+    return None
+
+
+def _summarize_night_environment(
+    *,
+    w_start: int,
+    s_slot: int,
+    e_slot: int,
+    env_map: dict[int, dict[str, Any]],
+    hypno_bins: list[dict[str, Any]],
+    h_start: int,
+    n_slots: int,
+) -> dict[str, Any]:
+    """Compute overnight bedroom CO2 (ppm), temperature (°F/°C), humidity (%), and 5m series."""
+    co2_vals: list[int] = []
+    tf_vals: list[float] = []
+    tc_vals: list[float] = []
+    hum_vals: list[int] = []
+    press_vals: list[float] = []
+    over_1000 = 0
+    over_1400 = 0
+    under_40_rh = 0
+
+    for m in range(s_slot, e_slot):
+        row = _lookup_env_near(env_map, w_start + m * 60, max_gap_min=5)
+        if row is None:
+            continue
+        c = int(row["co2_ppm"])
+        tf = float(row["temp_f"])
+        tc = float(row["temp_c"])
+        rh = int(row["humidity_pct"])
+        pr = float(row.get("pressure_hpa") or 0.0)
+        co2_vals.append(c)
+        tf_vals.append(tf)
+        tc_vals.append(tc)
+        hum_vals.append(rh)
+        if pr > 0:
+            press_vals.append(pr)
+        if c >= 1000:
+            over_1000 += 1
+        if c >= 1400:
+            over_1400 += 1
+        if rh < 40:
+            under_40_rh += 1
+
+    # Enrich 5-minute hypnogram bins with synchronized CO2, Temp, and Humidity
+    for idx, b in enumerate(hypno_bins):
+        b0 = h_start + idx * 5
+        b1 = min(n_slots, b0 + 5)
+        sub_env = [
+            _lookup_env_near(env_map, w_start + k * 60, max_gap_min=4)
+            for k in range(b0, b1)
+        ]
+        valid_env = [e for e in sub_env if e is not None]
+        if valid_env:
+            b["co2_ppm"] = round(sum(int(e["co2_ppm"]) for e in valid_env) / len(valid_env))
+            b["temp_f"] = round(sum(float(e["temp_f"]) for e in valid_env) / len(valid_env), 2)
+            b["temp_c"] = round(sum(float(e["temp_c"]) for e in valid_env) / len(valid_env), 2)
+            b["humidity_pct"] = round(sum(int(e["humidity_pct"]) for e in valid_env) / len(valid_env))
+        else:
+            b["co2_ppm"] = None
+            b["temp_f"] = None
+            b["temp_c"] = None
+            b["humidity_pct"] = None
+
+    if not co2_vals:
+        return {"has_env": False, "samples": 0}
+
+    co2_mean = round(statistics.mean(co2_vals))
+    co2_peak = max(co2_vals)
+    tf_mean = round(statistics.mean(tf_vals), 1)
+    tc_mean = round(statistics.mean(tc_vals), 1)
+    rh_mean = round(statistics.mean(hum_vals))
+
+    if co2_peak < 800:
+        vent_grade = "Optimal (<800 ppm)"
+    elif co2_peak < 1000:
+        vent_grade = "Good (800-1000 ppm)"
+    elif co2_peak < 1400:
+        vent_grade = "Stuffy (1000-1400 ppm)"
+    else:
+        vent_grade = "Poor (>1400 ppm)"
+
+    if 63.0 <= tf_mean <= 69.0:
+        therm_grade = "Optimal (63-69°F)"
+    elif tf_mean < 63.0:
+        therm_grade = "Cool (<63°F)"
+    else:
+        therm_grade = "Warm (>69°F)"
+
+    if 40 <= rh_mean <= 55:
+        hum_grade = "Optimal (40-55%)"
+    elif rh_mean < 40:
+        hum_grade = "Dry (<40% RH)"
+    else:
+        hum_grade = "Humid (>55% RH)"
+
+    mc_score = compute_microclimate_score(co2_mean, tf_mean, rh_mean)
+
+    return {
+        "has_env": True,
+        "samples": len(co2_vals),
+        "microclimate_score": mc_score,
+        "co2_mean_ppm": co2_mean,
+        "co2_min_ppm": min(co2_vals),
+        "co2_peak_ppm": co2_peak,
+        "minutes_co2_over_1000": over_1000,
+        "minutes_co2_over_1400": over_1400,
+        "ventilation_grade": vent_grade,
+        "temp_mean_f": tf_mean,
+        "temp_mean_c": tc_mean,
+        "temp_min_f": round(min(tf_vals), 1),
+        "temp_max_f": round(max(tf_vals), 1),
+        "thermal_grade": therm_grade,
+        "humidity_mean_pct": rh_mean,
+        "humidity_min_pct": min(hum_vals),
+        "humidity_max_pct": max(hum_vals),
+        "minutes_humidity_under_40": under_40_rh,
+        "humidity_grade": hum_grade,
+        "pressure_mean_hpa": round(statistics.mean(press_vals), 1) if press_vals else None,
+    }
+
+
+def downsample_env_series(raw_rows: list[dict[str, Any]], max_points: int = 288) -> list[dict[str, Any]]:
+    """Downsample 1-minute Aranet4 rows into <= max_points buckets for responsive SVG charting."""
+    if not raw_rows:
+        return []
+    stride = max(1, len(raw_rows) // max(20, int(max_points)))
+    series: list[dict[str, Any]] = []
+    for i in range(0, len(raw_rows), stride):
+        chunk = raw_rows[i : i + stride]
+        mid = chunk[-1]
+        dt = datetime.fromtimestamp(int(mid["minute_ts"])).astimezone()
+        c_avg = round(sum(int(x["co2_ppm"]) for x in chunk) / len(chunk))
+        tf_avg = round(sum(float(x["temp_f"]) for x in chunk) / len(chunk), 2)
+        tc_avg = round(sum(float(x["temp_c"]) for x in chunk) / len(chunk), 2)
+        rh_avg = round(sum(int(x["humidity_pct"]) for x in chunk) / len(chunk))
+        pr_avg = round(sum(float(x.get("pressure_hpa") or 0.0) for x in chunk) / len(chunk), 1)
+        series.append(
+            {
+                "ts": int(mid["minute_ts"]),
+                "label": dt.strftime("%m-%d %H:%M"),
+                "hhmm": dt.strftime("%H:%M"),
+                "co2_ppm": c_avg,
+                "co2_max_ppm": max(int(x["co2_ppm"]) for x in chunk),
+                "temp_f": tf_avg,
+                "temp_c": tc_avg,
+                "humidity_pct": rh_avg,
+                "pressure_hpa": pr_avg,
+            }
+        )
+    return series
+
+
+def _build_environment_overview(
+    db: SomnusDB,
+    now_epoch: int,
+    complete_nights: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """Build live Aranet4 snapshot, recent 72h continuous series, and sleep-quality correlations."""
+    latest = db.get_latest_env_reading()
+    if latest is not None:
+        latest = dict(latest)
+        latest["microclimate_score"] = compute_microclimate_score(
+            int(latest["co2_ppm"]),
+            float(latest["temp_f"]),
+            int(latest["humidity_pct"]),
+        )
+    raw_recent = db.query_env_readings(now_epoch - 72 * 3600, now_epoch + 60)
+    series = downsample_env_series(raw_recent, max_points=288)
+
+    env_nights = [n for n in complete_nights if (n.get("environment") or {}).get("has_env")]
+    low_co2 = [n for n in env_nights if int(n["environment"]["co2_peak_ppm"]) < 1000]
+    hi_co2 = [n for n in env_nights if int(n["environment"]["co2_peak_ppm"]) >= 1000]
+    opt_rh = [n for n in env_nights if int(n["environment"]["humidity_mean_pct"]) >= 40]
+    dry_rh = [n for n in env_nights if int(n["environment"]["humidity_mean_pct"]) < 40]
+
+    def _grp_avg_eff(grp: list[dict[str, Any]]) -> float | None:
+        vals = [float(x["sleep_efficiency_pct"]) for x in grp if x.get("sleep_efficiency_pct") is not None]
+        return round(statistics.mean(vals), 1) if vals else None
+
+    def _grp_avg_score(grp: list[dict[str, Any]]) -> int | None:
+        vals = [int(x["score"]["total"]) for x in grp if x.get("score")]
+        return round(statistics.mean(vals)) if vals else None
+
+    return {
+        "total_readings": db.env_count(),
+        "latest": latest,
+        "env_fused_nights": len(env_nights),
+        "series_72h": series,
+        "correlations": {
+            "co2_under_1000": {"nights": len(low_co2), "avg_efficiency_pct": _grp_avg_eff(low_co2), "avg_score": _grp_avg_score(low_co2)},
+            "co2_over_1000": {"nights": len(hi_co2), "avg_efficiency_pct": _grp_avg_eff(hi_co2), "avg_score": _grp_avg_score(hi_co2)},
+            "humidity_40_plus": {"nights": len(opt_rh), "avg_efficiency_pct": _grp_avg_eff(opt_rh), "avg_score": _grp_avg_score(opt_rh)},
+            "humidity_under_40": {"nights": len(dry_rh), "avg_efficiency_pct": _grp_avg_eff(dry_rh), "avg_score": _grp_avg_score(dry_rh)},
+        },
+    }
+
+
 def _classify_night_granular(
     *,
     w_start: int,
@@ -437,6 +647,7 @@ def _classify_night_granular(
         "dark_room_pct": round(100.0 * dark_slots / lux_slots, 1) if lux_slots > 0 else None,
         "restless_index_pct": restless_pct if has_biometrics else None,
         "raw_stage_by_slot": raw_stage,
+        "hypno_start_slot": h_start,
         "hypnogram_5m": hypno_bins,
     }
 
@@ -468,13 +679,17 @@ def analyze_sleep_history(
 
     all_events = db.query_events(start_ts=first_win_ts, end_ts=now_epoch + 60)
     if not all_events:
-        return _empty_analysis(cfg, now_epoch)
+        empty = _empty_analysis(cfg, now_epoch)
+        empty["environment"] = _build_environment_overview(db, now_epoch, [])
+        return empty
 
     earliest_event_ts = min(int(e["ts"]) for e in all_events)
     prior_pc_seed = db.get_last_event_before(first_win_ts, source="pc")
     prior_phone_seed = db.get_last_event_before(first_win_ts, source="phone")
     notes_map = db.get_night_notes()
     epoch_map = db.query_minute_epochs(first_win_ts, now_epoch + 60)
+    env_rows_all = db.query_env_readings(first_win_ts - 3600, now_epoch + 60)
+    env_map = {int(r["minute_ts"]): r for r in env_rows_all}
 
     nights: list[dict[str, Any]] = []
 
@@ -668,6 +883,7 @@ def analyze_sleep_history(
                     "score": None,
                     "ribbon_48": ribbon_48,
                     "granular": None,
+                    "environment": {"has_env": False, "samples": 0},
                     "note": note_entry,
                 }
             )
@@ -689,6 +905,16 @@ def analyze_sleep_history(
             note_entry=note_entry,
         )
         raw_stage_by_slot = gran.pop("raw_stage_by_slot")
+        h_start_slot = int(gran.pop("hypno_start_slot", 0))
+        night_env = _summarize_night_environment(
+            w_start=w_start,
+            s_slot=s_slot,
+            e_slot=e_slot,
+            env_map=env_map,
+            hypno_bins=gran["hypnogram_5m"],
+            h_start=h_start_slot,
+            n_slots=n_slots,
+        )
 
         if gran["has_biometrics"]:
             # Incorporate real bedside cough & high-motion disruptions into WASO
@@ -830,6 +1056,8 @@ def analyze_sleep_history(
         sources_list = (["pc"] if has_pc_data else []) + (["phone"] if has_phone_data else [])
         if gran["has_biometrics"]:
             sources_list.append("actigraphy+cough")
+        if night_env.get("has_env"):
+            sources_list.append("aranet4")
 
         nights.append(
             {
@@ -863,6 +1091,7 @@ def analyze_sleep_history(
                 "score": None,  # Populated once circular mean midpoint is computed
                 "ribbon_48": ribbon_48,
                 "granular": gran,
+                "environment": night_env,
                 "note": note_entry,
             }
         )
@@ -887,7 +1116,8 @@ def analyze_sleep_history(
         )
 
     summary = _build_summary_metrics(complete_nights, nights, target_sleep_min, target_bed_mod, target_wake_mod)
-    insights = _generate_habit_insights(summary, complete_nights, nights, db)
+    env_overview = _build_environment_overview(db, now_epoch, complete_nights)
+    insights = _generate_habit_insights(summary, complete_nights, nights, db, env_overview)
 
     return {
         "generated_at": now_epoch,
@@ -899,6 +1129,7 @@ def analyze_sleep_history(
             "day_boundary_hour": boundary_hour,
         },
         "summary": summary,
+        "environment": env_overview,
         "insights": insights,
         "nights": nights,
     }
@@ -936,6 +1167,7 @@ def _empty_analysis(cfg: dict[str, Any], now_epoch: int) -> dict[str, Any]:
             "phone_fused_nights": 0,
             "weekday_breakdown": [],
         },
+        "environment": {"total_readings": 0, "latest": None, "env_fused_nights": 0, "series_72h": [], "correlations": {}},
         "insights": ["No telemetry events recorded yet. Run `somnus-fuse backfill` or pair your Android phone."],
         "nights": [],
     }
@@ -1056,6 +1288,7 @@ def _generate_habit_insights(
     complete: list[dict[str, Any]],
     all_nights: list[dict[str, Any]],
     db: SomnusDB,
+    env_overview: dict[str, Any] | None = None,
 ) -> list[str]:
     insights: list[str] = []
     if not complete:
@@ -1120,6 +1353,29 @@ def _generate_habit_insights(
             "after your PC displays enter deep sleep."
         )
 
+    if env_overview:
+        latest = env_overview.get("latest")
+        if latest:
+            co2 = int(latest["co2_ppm"])
+            tf = float(latest["temp_f"])
+            tc = float(latest["temp_c"])
+            rh = int(latest["humidity_pct"])
+            env_notes: list[str] = []
+            if rh < 40:
+                env_notes.append(
+                    f"relative humidity is dry at {rh}% (target 40–55% RH — dry winter air irritates inflamed airways and worsens nocturnal coughing)"
+                )
+            if tf > 69.5:
+                env_notes.append(f"room temp is {tf:.1f}°F/{tc:.1f}°C (optimal deep-sleep thermal zone is 63–68.5°F / 17.5–20°C)")
+            if co2 >= 1000:
+                env_notes.append(f"CO2 is elevated at {co2} ppm (cracking a bedroom door/window keeps overnight CO2 under 800–1000 ppm)")
+            if env_notes:
+                insights.append(f"Aranet4 microclimate ({latest.get('device_name', 'Aranet4')}): " + "; ".join(env_notes) + ".")
+            else:
+                insights.append(
+                    f"Aranet4 microclimate is right in the sleep sweet spot: {co2} ppm CO2, {tf:.1f}°F ({tc:.1f}°C), and {rh}% RH."
+                )
+
     return insights
 
 
@@ -1153,6 +1409,19 @@ def render_markdown_report(analysis: dict[str, Any]) -> str:
     for item in analysis.get("insights", []):
         lines.append(f"- {item}")
 
+    env_ov = analysis.get("environment") or {}
+    latest_env = env_ov.get("latest")
+    if latest_env:
+        lines.extend(
+            [
+                "",
+                "## Aranet4 Bedroom Microclimate & Air Quality",
+                "",
+                f"- **Sensor:** `{latest_env.get('device_name', 'Aranet4')}` (`{env_ov.get('total_readings', 0)}` 1-minute readings stored; Battery `{latest_env.get('battery_pct', '--')}%`)",
+                f"- **Latest Reading:** **`{latest_env['co2_ppm']} ppm` CO2** • **`{latest_env['temp_f']:.1f}°F` (`{latest_env['temp_c']:.1f}°C`)** • **`{latest_env['humidity_pct']}%` RH** • `{latest_env.get('pressure_hpa', 0):.1f} hPa`",
+            ]
+        )
+
     lines.extend(
         [
             "",
@@ -1179,6 +1448,9 @@ def render_markdown_report(analysis: dict[str, Any]) -> str:
             tier_str = f"⚠️ Symptom Override ({tags_txt}) — pre-sensor night"
         else:
             tier_str = f"PC-Only Unverified ({n['bedtime_trigger'].replace('pc_media:', 'Media: ').replace('pc_input', 'PC Input')})"
+        n_env = n.get("environment") or {}
+        if n_env.get("has_env"):
+            tier_str += f" • CO2 {n_env['co2_mean_ppm']}/{n_env['co2_peak_ppm']}ppm, {n_env['temp_mean_f']}°F, {n_env['humidity_mean_pct']}%RH"
         lines.append(
             f"| `{n['night_date']}` | {n['weekday']} | `{n['sleep_start_hhmm']} → {n['wake_hhmm']}` | "
             f"**{format_duration(n['net_sleep_minutes'])}**{eff} | `{n['waso_minutes']}m`{cough_str} | {tier_str} | **{sc}** |"

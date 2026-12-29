@@ -24,6 +24,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "phone_lan_ip": "",
     "privacy_strip_titles": True,
     "lan_trust_setup": True,
+    "aranet4_ble_enabled": True,
     "api_token": "",
     "pairing_key": "",
 }
