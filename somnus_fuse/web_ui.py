@@ -1361,8 +1361,8 @@ def render_setup_html(*, lan_base_url: str, setup_url_with_key: str, api_token: 
       <div class="qr-grid">
         <div class="qr-box">{qr_svg}</div>
         <div>
-          <h2 style="color:var(--emerald);">All-in-One Native Android App (Zero MacroDroid / Zero URL Copying)</h2>
-          <p>Tap once below (or scan the QR code) to install the lightweight <strong>Somnus Fuse Android App</strong> (~60 KB). The moment you open it on home Wi-Fi, it <strong>auto-discovers your PC</strong>, arms all 5 passive sleep sensors (<em>Screen Unlocked, Screen On, Screen Off, Charger Plugged/Unplugged, Offline Queue &amp; Boot Resume</em>), and embeds your live Sleep Observatory:</p>
+          <h2 style="color:var(--emerald);">All-in-One Night-Only Android App (Zero Daytime Mic • Evening Reminder or Auto-Open)</h2>
+          <p>Tap once below (or scan the QR code) to install the lightweight <strong>Somnus Fuse v{__version__} Android App</strong> (~65 KB). Stays <strong>100% closed &amp; off all day long</strong> (zero daytime microphone indicator or notification), wakes you at your scheduled evening bedtime (default <code>22:15</code>) via a <strong>1-tap Bedtime Reminder</strong> or optional <strong>Scheduled Auto-Open</strong>, tracks overnight sleep &amp; coughs, and <strong>auto-closes itself every morning</strong> when you unlock your phone:</p>
           <div style="display:flex;flex-wrap:wrap;gap:10px;margin:14px 0 10px;">
             <a class="btn btn-hero" href="/apk">&#11015; Download &amp; Install Android App (.apk)</a>
             <a class="btn" href="{html.escape(deep_link)}">&#9889; Already Installed? 1-Tap Instant Link</a>

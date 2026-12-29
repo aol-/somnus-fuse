@@ -13,6 +13,7 @@ import java.net.Socket;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Calendar;
 import java.util.Enumeration;
 import java.util.List;
 import java.util.Locale;
@@ -31,6 +32,8 @@ public final class SomnusCore {
     public static final int MAX_EPOCH_QUEUE = 720; // 12 hours of 1-minute biometric epochs
     public static final int NOCTURNAL_START_MOD = 20 * 60 + 30; // 20:30
     public static final int NOCTURNAL_END_MOD = 10 * 60;        // 10:00
+    public static final int DEFAULT_BEDTIME_HOUR = 22;
+    public static final int DEFAULT_BEDTIME_MINUTE = 15;
 
     private SomnusCore() {}
 
@@ -58,8 +61,73 @@ public final class SomnusCore {
         if (inNightWindow || continuingOvernightSleep) {
             return true;
         }
-        // Daytime (10:00..20:30) after waking: dormant on battery (0% drain), active only if charging with screen off
-        return isCharging;
+        // Daytime (10:00..20:30): NEVER activate microphone/sensors automatically (even on desk/car charger)
+        return false;
+    }
+
+    /**
+     * Returns true during daytime hours (10:00 AM until 60 minutes before scheduled bedtime),
+     * when opening the app should keep sensors & microphone OFF unless explicitly armed.
+     */
+    public static boolean isDaytimeIdleHours(int localHour, int localMinute, int bedtimeHour, int bedtimeMinute) {
+        int mod = ((localHour % 24) * 60) + (localMinute % 60);
+        if (mod < NOCTURNAL_END_MOD) {
+            return false; // 00:00 .. 09:59
+        }
+        int bedMod = ((bedtimeHour % 24) * 60) + (bedtimeMinute % 60);
+        int preBedMod = (bedMod - 60 + 1440) % 1440;
+        if (preBedMod <= NOCTURNAL_END_MOD) {
+            preBedMod = 20 * 60 + 30;
+        }
+        return mod < preBedMod;
+    }
+
+    /**
+     * Determines whether unlocking the phone in the morning/daytime should automatically stop the overnight service
+     * and close the app completely for the day.
+     */
+    public static boolean shouldAutoStopOnMorningUnlock(
+        int localHour,
+        int localMinute,
+        long armedAtSec,
+        long nowSec,
+        long forceNapUntilSec
+    ) {
+        if (forceNapUntilSec > nowSec) {
+            return false;
+        }
+        int mod = ((localHour % 24) * 60) + (localMinute % 60);
+        // Any unlock between 10:00 AM and 19:30 PM stops any lingering night session
+        if (mod >= 10 * 60 && mod < (19 * 60 + 30)) {
+            return true;
+        }
+        // Morning wake window (05:30 AM .. 09:59 AM): auto-stop once session was armed >= 2 hours ago
+        if (mod >= (5 * 60 + 30) && mod < 10 * 60) {
+            return armedAtSec > 0L && (nowSec - armedAtSec) >= 2 * 3600L;
+        }
+        return false;
+    }
+
+    /**
+     * Computes the next future epoch millisecond timestamp for the daily evening bedtime trigger.
+     */
+    public static long computeNextBedtimeEpochMs(long nowEpochMs, int bedtimeHour, int bedtimeMinute) {
+        Calendar cal = Calendar.getInstance();
+        cal.setTimeInMillis(nowEpochMs);
+        cal.set(Calendar.HOUR_OF_DAY, ((bedtimeHour % 24) + 24) % 24);
+        cal.set(Calendar.MINUTE, ((bedtimeMinute % 60) + 60) % 60);
+        cal.set(Calendar.SECOND, 0);
+        cal.set(Calendar.MILLISECOND, 0);
+        if (cal.getTimeInMillis() <= nowEpochMs + 15_000L) {
+            cal.add(Calendar.DAY_OF_MONTH, 1);
+        }
+        return cal.getTimeInMillis();
+    }
+
+    public static String formatHhMm(int hour, int minute) {
+        int h = ((hour % 24) + 24) % 24;
+        int m = ((minute % 60) + 60) % 60;
+        return String.format(Locale.US, "%02d:%02d", h, m);
     }
 
     public static long millisUntilNextNocturnalStart(int localHour, int localMinute, int localSecond) {

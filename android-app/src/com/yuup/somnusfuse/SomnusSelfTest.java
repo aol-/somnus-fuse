@@ -49,12 +49,12 @@ public final class SomnusSelfTest {
         SomnusCore.AcousticSnapshot coughSnap = dsp.drainMinute();
         assertEquals("3", String.valueOf(coughSnap.coughCount), "3 explosive broadband coughs detected");
 
-        // Test Smart Daytime Dormancy rules
+        // Test Night-Only & Daytime Off rules
         // 1) Daytime 14:00 unplugged on battery -> DORMANT (false)
         assertTrue(!SomnusCore.shouldRunBedsideSampler(14, 0, false, false, false, 0L, 1000L), "daytime battery dormant");
-        // 2) Daytime 14:00 plugged into bedside charger with screen off -> ACTIVE for daytime nap (true)
-        assertTrue(SomnusCore.shouldRunBedsideSampler(14, 0, false, true, false, 0L, 1000L), "daytime charger nap active");
-        // 3) Daytime 14:00 unplugged with 2h Nap button active -> ACTIVE (true)
+        // 2) Daytime 14:00 plugged into desk/car charger with screen off -> MUST STAY OFF (false - no daytime mic!)
+        assertTrue(!SomnusCore.shouldRunBedsideSampler(14, 0, false, true, false, 0L, 1000L), "daytime charger stays off");
+        // 3) Daytime 14:00 unplugged with explicit 2h Nap button active -> ACTIVE (true)
         assertTrue(SomnusCore.shouldRunBedsideSampler(14, 0, false, false, false, 2000L, 1000L), "daytime 2h nap button active");
         // 4) Night 23:15 while actively scrolling unlocked screen -> PAUSED (false)
         assertTrue(!SomnusCore.shouldRunBedsideSampler(23, 15, true, true, true, 0L, 1000L), "paused while screen unlocked");
@@ -62,6 +62,20 @@ public final class SomnusSelfTest {
         assertTrue(SomnusCore.shouldRunBedsideSampler(23, 15, false, false, true, 0L, 1000L), "night locked active");
         // 6) Sleeping in at 11:15 AM (screen still locked from overnight latch) -> CONTINUES seamlessly (true)
         assertTrue(SomnusCore.shouldRunBedsideSampler(11, 15, false, false, true, 0L, 1000L), "flu sleep-in past 10am continues");
+
+        // Test Night-Only daytime idle hours & morning unlock auto-close
+        assertTrue(SomnusCore.isDaytimeIdleHours(15, 30, 22, 15), "15:30 is daytime idle for 22:15 bedtime");
+        assertTrue(!SomnusCore.isDaytimeIdleHours(21, 30, 22, 15), "21:30 is pre-bed evening window for 22:15 bedtime");
+        assertTrue(SomnusCore.isDaytimeIdleHours(16, 0, 0, 30), "16:00 is daytime idle for 00:30 post-midnight bedtime");
+        assertTrue(!SomnusCore.shouldAutoStopOnMorningUnlock(2, 30, 10_000L, 25_000L, 0L), "02:30 mid-night wakeup does not stop sensor");
+        assertTrue(SomnusCore.shouldAutoStopOnMorningUnlock(7, 30, 10_000L, 10_000L + 8 * 3600L, 0L), "07:30 morning wakeup auto-stops & closes app");
+        assertTrue(SomnusCore.shouldAutoStopOnMorningUnlock(11, 5, 0L, 50_000L, 0L), "11:05 daytime unlock auto-stops lingering session");
+
+        long nowSampleMs = 1798576800_000L;
+        long nextBedMs = SomnusCore.computeNextBedtimeEpochMs(nowSampleMs, 22, 15);
+        assertTrue(nextBedMs > nowSampleMs, "next bedtime strictly in future");
+        assertTrue((nextBedMs - nowSampleMs) <= 86400_000L + 3600_000L, "next bedtime within ~24h");
+        assertEquals("22:15", SomnusCore.formatHhMm(22, 15), "formatHhMm");
 
         String q = "";
         for (int i = 0; i < 250; i++) {

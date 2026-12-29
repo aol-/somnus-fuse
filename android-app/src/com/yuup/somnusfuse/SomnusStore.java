@@ -26,6 +26,12 @@ public final class SomnusStore {
     private static final String KEY_COUGH_MIC_ENABLED = "cough_mic_enabled";
     private static final String KEY_NAP_UNTIL_SEC = "force_nap_until_sec";
     private static final String KEY_LAST_STATUS = "last_status";
+    private static final String KEY_NIGHT_ONLY_MODE = "night_only_mode";
+    private static final String KEY_BEDTIME_REMINDER_ENABLED = "bedtime_reminder_enabled";
+    private static final String KEY_BEDTIME_HOUR = "bedtime_hour";
+    private static final String KEY_BEDTIME_MINUTE = "bedtime_minute";
+    private static final String KEY_BEDTIME_AUTO_OPEN = "bedtime_auto_open";
+    private static final String KEY_ARMED_AT_SEC = "session_armed_at_sec";
 
     private static final ExecutorService WORKER = Executors.newSingleThreadExecutor();
     private static final Object QUEUE_LOCK = new Object();
@@ -73,6 +79,58 @@ public final class SomnusStore {
 
     public static boolean isNapOverrideActive(Context ctx) {
         return getNapUntilSec(ctx) > (System.currentTimeMillis() / 1000L);
+    }
+
+    public static boolean isNightOnlyMode(Context ctx) {
+        return prefs(ctx).getBoolean(KEY_NIGHT_ONLY_MODE, true);
+    }
+
+    public static void setNightOnlyMode(Context ctx, boolean enabled) {
+        prefs(ctx).edit().putBoolean(KEY_NIGHT_ONLY_MODE, enabled).apply();
+    }
+
+    public static boolean isBedtimeReminderEnabled(Context ctx) {
+        return prefs(ctx).getBoolean(KEY_BEDTIME_REMINDER_ENABLED, true);
+    }
+
+    public static void setBedtimeReminderEnabled(Context ctx, boolean enabled) {
+        prefs(ctx).edit().putBoolean(KEY_BEDTIME_REMINDER_ENABLED, enabled).apply();
+    }
+
+    public static int getBedtimeHour(Context ctx) {
+        return prefs(ctx).getInt(KEY_BEDTIME_HOUR, SomnusCore.DEFAULT_BEDTIME_HOUR);
+    }
+
+    public static int getBedtimeMinute(Context ctx) {
+        return prefs(ctx).getInt(KEY_BEDTIME_MINUTE, SomnusCore.DEFAULT_BEDTIME_MINUTE);
+    }
+
+    public static void setBedtimeHhMm(Context ctx, int hour, int minute) {
+        prefs(ctx).edit()
+            .putInt(KEY_BEDTIME_HOUR, ((hour % 24) + 24) % 24)
+            .putInt(KEY_BEDTIME_MINUTE, ((minute % 60) + 60) % 60)
+            .putBoolean(KEY_BEDTIME_REMINDER_ENABLED, true)
+            .apply();
+    }
+
+    public static String getBedtimeFormatted(Context ctx) {
+        return SomnusCore.formatHhMm(getBedtimeHour(ctx), getBedtimeMinute(ctx));
+    }
+
+    public static boolean isBedtimeAutoOpenEnabled(Context ctx) {
+        return prefs(ctx).getBoolean(KEY_BEDTIME_AUTO_OPEN, false);
+    }
+
+    public static void setBedtimeAutoOpenEnabled(Context ctx, boolean enabled) {
+        prefs(ctx).edit().putBoolean(KEY_BEDTIME_AUTO_OPEN, enabled).apply();
+    }
+
+    public static long getArmedAtSec(Context ctx) {
+        return prefs(ctx).getLong(KEY_ARMED_AT_SEC, 0L);
+    }
+
+    public static void setArmedAtSec(Context ctx, long epochSec) {
+        prefs(ctx).edit().putLong(KEY_ARMED_AT_SEC, Math.max(0L, epochSec)).apply();
     }
 
     public static int getSentCount(Context ctx) {

@@ -139,7 +139,24 @@ public final class BedsideEpochSampler implements SensorEventListener {
             if (hardwareSampling) {
                 enterDormancy();
             }
-            // Schedule a single zero-polling wakeup at 20:30 if screen is already off before bedtime
+            // In Night-Only Mode, if daytime has arrived (10:00..pre-bedtime) after an overnight session or expired nap,
+            // shut down the foreground service completely so zero notification or mic FGS remains during the day.
+            long armedAt = SomnusStore.getArmedAtSec(appCtx);
+            boolean daytimeIdle = SomnusCore.isDaytimeIdleHours(
+                hr,
+                min,
+                SomnusStore.getBedtimeHour(appCtx),
+                SomnusStore.getBedtimeMinute(appCtx)
+            );
+            if (SomnusStore.isNightOnlyMode(appCtx)
+                    && daytimeIdle
+                    && !overnightSessionLatched
+                    && armedAt > 0L
+                    && (nowSec - armedAt) >= 3600L) {
+                SomnusSensorService.stopSafe(appCtx);
+                return;
+            }
+            // Schedule a single zero-polling wakeup at 20:30 if armed early in the evening before bedtime
             long delayToNightMs = SomnusCore.millisUntilNextNocturnalStart(hr, min, sec);
             timerHandler.postDelayed(nocturnalWakeupCheck, delayToNightMs);
         }
