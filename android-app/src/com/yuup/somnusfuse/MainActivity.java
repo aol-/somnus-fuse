@@ -40,6 +40,7 @@ public final class MainActivity extends Activity {
     private final Handler ui = new Handler(Looper.getMainLooper());
     private TextView statusDot;
     private TextView statusLabel;
+    private TextView btnNap;
     private TextView btnCoughMic;
     private TextView btnBattery;
     private WebView webView;
@@ -127,6 +128,15 @@ public final class MainActivity extends Activity {
         LinearLayout.LayoutParams lblLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
         bar.addView(statusLabel, lblLp);
 
+        btnNap = makeChip("Nap 2h", "#818CF8", "#131836");
+        btnNap.setOnClickListener(v -> toggleTwoHourNap());
+        LinearLayout.LayoutParams napLp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT
+        );
+        napLp.rightMargin = dp(6);
+        bar.addView(btnNap, napLp);
+
         btnCoughMic = makeChip("Cough DSP: ON", "#34D399", "#0B2620");
         btnCoughMic.setOnClickListener(v -> toggleOrGrantCoughMic());
         LinearLayout.LayoutParams micLp = new LinearLayout.LayoutParams(
@@ -185,7 +195,27 @@ public final class MainActivity extends Activity {
         return root;
     }
 
+    private void toggleTwoHourNap() {
+        long nowSec = System.currentTimeMillis() / 1000L;
+        if (SomnusStore.isNapOverrideActive(this)) {
+            SomnusStore.setNapUntilSec(this, 0L);
+        } else {
+            SomnusStore.setNapUntilSec(this, nowSec + 2 * 3600L);
+        }
+        refreshActionChips();
+        SomnusSensorService.startSafe(this, true);
+        refreshHeaderState();
+    }
+
     private void toggleOrGrantCoughMic() {
+        if (SomnusStore.isNapOverrideActive(this)) {
+            btnNap.setText("Nap: ON");
+            styleChip(btnNap, "#34D399", "#0B2620");
+        } else {
+            btnNap.setText("Nap 2h");
+            styleChip(btnNap, "#818CF8", "#131836");
+        }
+
         if (!BedsideEpochSampler.hasMicPermission(this)) {
             SomnusStore.setCoughMicEnabled(this, true);
             requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, REQ_MIC_ONLY);
@@ -298,6 +328,14 @@ public final class MainActivity extends Activity {
         PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
         boolean ignoring = pm != null && pm.isIgnoringBatteryOptimizations(getPackageName());
         btnBattery.setVisibility(ignoring ? View.GONE : View.VISIBLE);
+
+        if (SomnusStore.isNapOverrideActive(this)) {
+            btnNap.setText("Nap: ON");
+            styleChip(btnNap, "#34D399", "#0B2620");
+        } else {
+            btnNap.setText("Nap 2h");
+            styleChip(btnNap, "#818CF8", "#131836");
+        }
 
         if (!BedsideEpochSampler.hasMicPermission(this)) {
             btnCoughMic.setText("Enable Cough Mic");

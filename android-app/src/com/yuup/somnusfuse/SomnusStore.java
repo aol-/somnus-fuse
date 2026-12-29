@@ -24,6 +24,7 @@ public final class SomnusStore {
     private static final String KEY_EPOCH_COUNT = "epoch_sent_count";
     private static final String KEY_COUGH_TOTAL = "session_cough_total";
     private static final String KEY_COUGH_MIC_ENABLED = "cough_mic_enabled";
+    private static final String KEY_NAP_UNTIL_SEC = "force_nap_until_sec";
     private static final String KEY_LAST_STATUS = "last_status";
 
     private static final ExecutorService WORKER = Executors.newSingleThreadExecutor();
@@ -60,6 +61,18 @@ public final class SomnusStore {
 
     public static void setCoughMicEnabled(Context ctx, boolean enabled) {
         prefs(ctx).edit().putBoolean(KEY_COUGH_MIC_ENABLED, enabled).apply();
+    }
+
+    public static long getNapUntilSec(Context ctx) {
+        return prefs(ctx).getLong(KEY_NAP_UNTIL_SEC, 0L);
+    }
+
+    public static void setNapUntilSec(Context ctx, long untilEpochSec) {
+        prefs(ctx).edit().putLong(KEY_NAP_UNTIL_SEC, Math.max(0L, untilEpochSec)).apply();
+    }
+
+    public static boolean isNapOverrideActive(Context ctx) {
+        return getNapUntilSec(ctx) > (System.currentTimeMillis() / 1000L);
     }
 
     public static int getSentCount(Context ctx) {

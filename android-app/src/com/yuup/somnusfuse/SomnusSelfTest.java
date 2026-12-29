@@ -49,6 +49,20 @@ public final class SomnusSelfTest {
         SomnusCore.AcousticSnapshot coughSnap = dsp.drainMinute();
         assertEquals("3", String.valueOf(coughSnap.coughCount), "3 explosive broadband coughs detected");
 
+        // Test Smart Daytime Dormancy rules
+        // 1) Daytime 14:00 unplugged on battery -> DORMANT (false)
+        assertTrue(!SomnusCore.shouldRunBedsideSampler(14, 0, false, false, false, 0L, 1000L), "daytime battery dormant");
+        // 2) Daytime 14:00 plugged into bedside charger with screen off -> ACTIVE for daytime nap (true)
+        assertTrue(SomnusCore.shouldRunBedsideSampler(14, 0, false, true, false, 0L, 1000L), "daytime charger nap active");
+        // 3) Daytime 14:00 unplugged with 2h Nap button active -> ACTIVE (true)
+        assertTrue(SomnusCore.shouldRunBedsideSampler(14, 0, false, false, false, 2000L, 1000L), "daytime 2h nap button active");
+        // 4) Night 23:15 while actively scrolling unlocked screen -> PAUSED (false)
+        assertTrue(!SomnusCore.shouldRunBedsideSampler(23, 15, true, true, true, 0L, 1000L), "paused while screen unlocked");
+        // 5) Night 23:15 with screen locked (even on battery) -> ACTIVE (true)
+        assertTrue(SomnusCore.shouldRunBedsideSampler(23, 15, false, false, true, 0L, 1000L), "night locked active");
+        // 6) Sleeping in at 11:15 AM (screen still locked from overnight latch) -> CONTINUES seamlessly (true)
+        assertTrue(SomnusCore.shouldRunBedsideSampler(11, 15, false, false, true, 0L, 1000L), "flu sleep-in past 10am continues");
+
         String q = "";
         for (int i = 0; i < 250; i++) {
             q = SomnusCore.appendQueueLine(q, "{\"event\":\"ping\",\"ts\":" + i + "}");

@@ -4,7 +4,7 @@ set -euo pipefail
 # Zero-sudo portable build & sign pipeline for Somnus Fuse Android APK
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
-VERSION="${SOMNUS_VERSION:-1.2.0}"
+VERSION="${SOMNUS_VERSION:-1.2.1}"
 
 SDK_ROOT="${ANDROID_SDK_ROOT:-${HOME}/.cache/froggy-android-sdk}"
 JDK_DIR="${SDK_ROOT}/jdk17"
@@ -65,7 +65,7 @@ echo "=== [2/4] Compiling Android Resources & Java -> DEX (min-api 30) ==="
     --java "${BUILD_DIR}/gen" \
     --min-sdk-version 30 \
     --target-sdk-version 34 \
-    --version-code 10200 \
+    --version-code 10201 \
     --version-name "${VERSION}" \
     "${BUILD_DIR}/res-flat/resources.zip"
 

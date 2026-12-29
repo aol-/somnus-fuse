@@ -58,7 +58,7 @@ public final class SomnusSensorService extends Service {
             && SomnusStore.isCoughMicEnabled(this);
         promoteForeground(buildLiveSubtitle(), canPromoteMic);
         if (epochSampler != null) {
-            epochSampler.syncMicState();
+            epochSampler.onEnvironmentChanged();
         }
         return START_STICKY;
     }
@@ -85,7 +85,10 @@ public final class SomnusSensorService extends Service {
     }
 
     private String buildLiveSubtitle() {
-        String mic = (epochSampler != null && epochSampler.isMicRunning()) ? "Cough DSP ON" : "Actigraphy ON";
+        if (epochSampler != null && !epochSampler.isHardwareSampling()) {
+            return "Daytime Dormant (0% drain • wakes 20:30 or on charger)";
+        }
+        String mic = (epochSampler != null && epochSampler.isMicRunning()) ? "Sampling Cough+Motion" : "Sampling Motion+Lux";
         return mic + " • " + SomnusStore.getLastStatus(this);
     }
 
@@ -174,18 +177,22 @@ public final class SomnusSensorService extends Service {
                 switch (intent.getAction()) {
                     case Intent.ACTION_USER_PRESENT:
                         ev = "screen_unlock";
+                        if (epochSampler != null) epochSampler.onUserUnlockedScreen();
                         break;
                     case Intent.ACTION_SCREEN_ON:
                         ev = "screen_on";
                         break;
                     case Intent.ACTION_SCREEN_OFF:
                         ev = "screen_off";
+                        if (epochSampler != null) epochSampler.onEnvironmentChanged();
                         break;
                     case Intent.ACTION_POWER_CONNECTED:
                         ev = "charging_on";
+                        if (epochSampler != null) epochSampler.onEnvironmentChanged();
                         break;
                     case Intent.ACTION_POWER_DISCONNECTED:
                         ev = "charging_off";
+                        if (epochSampler != null) epochSampler.onEnvironmentChanged();
                         break;
                 }
                 if (ev != null) {

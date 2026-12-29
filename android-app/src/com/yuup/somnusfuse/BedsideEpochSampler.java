@@ -1,6 +1,7 @@
 package com.yuup.somnusfuse;
 
 import android.Manifest;
+import android.app.KeyguardManager;
 import android.content.Context;
 import android.content.pm.PackageManager;
 import android.hardware.Sensor;
@@ -13,22 +14,29 @@ import android.media.MediaRecorder;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.PowerManager;
+import java.util.Calendar;
 
 /**
- * Continuous 1-minute bedside actigraphy (Accelerometer), ambient room illumination (Lux),
- * and privacy-preserving in-RAM cough-burst DSP sampler.
+ * Smart-dormancy bedside sampler:
+ * - Runs 1-minute Accelerometer Actigraphy, Ambient Lux, and in-RAM Cough DSP ONLY when asleep/resting:
+ *   * Nocturnal window (20:30 -> 10:00) while screen is locked/off (continuing seamlessly past 10:00 if sleeping in!)
+ *   * Daytime naps while plugged into charger with screen off, OR during an explicit 2h Nap override
+ * - Enters 100% DAYTIME DORMANCY (releases AudioRecord, unregisters SensorManager, stops 60s timer = 0% daytime drain)
+ *   whenever screen is unlocked or during normal unplugged daytime use (10:00 -> 20:30).
  */
 public final class BedsideEpochSampler implements SensorEventListener {
     private static final int SAMPLE_RATE = 16000;
     private static final int FRAME_SAMPLES = 1024; // 64 ms
 
     private final Context appCtx;
-    private final Runnable onEpochFlushed;
+    private final Runnable onStateOrEpochChanged;
     private final SensorManager sensorManager;
     private final SomnusCore.CoughBurstTracker coughTracker = new SomnusCore.CoughBurstTracker();
     private final Handler timerHandler = new Handler(Looper.getMainLooper());
 
-    private boolean running = false;
+    private boolean serviceStarted = false;
+    private boolean hardwareSampling = false;
+    private boolean overnightSessionLatched = false;
     private volatile boolean micLoopActive = false;
     private Thread micThread;
 
@@ -47,70 +55,165 @@ public final class BedsideEpochSampler implements SensorEventListener {
     private final Runnable minuteTick = new Runnable() {
         @Override
         public void run() {
-            if (!running) return;
+            if (!serviceStarted || !hardwareSampling) return;
             flushOneMinuteEpoch();
-            long nowMs = System.currentTimeMillis();
-            long delayMs = 60_000L - (nowMs % 60_000L) + 150L;
-            timerHandler.postDelayed(this, Math.max(5_000L, delayMs));
+            evaluateDormancyState(false);
+            if (hardwareSampling) {
+                long nowMs = System.currentTimeMillis();
+                long delayMs = 60_000L - (nowMs % 60_000L) + 150L;
+                timerHandler.postDelayed(this, Math.max(5_000L, delayMs));
+            }
         }
     };
 
-    public BedsideEpochSampler(Context ctx, Runnable onEpochFlushed) {
+    private final Runnable nocturnalWakeupCheck = new Runnable() {
+        @Override
+        public void run() {
+            if (!serviceStarted) return;
+            evaluateDormancyState(false);
+        }
+    };
+
+    public BedsideEpochSampler(Context ctx, Runnable onStateOrEpochChanged) {
         this.appCtx = ctx.getApplicationContext();
-        this.onEpochFlushed = onEpochFlushed;
+        this.onStateOrEpochChanged = onStateOrEpochChanged;
         this.sensorManager = (SensorManager) appCtx.getSystemService(Context.SENSOR_SERVICE);
     }
 
     public synchronized void start() {
-        if (!running) {
-            running = true;
-            if (sensorManager != null) {
-                Sensor accel = sensorManager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER);
-                if (accel != null) {
-                    sensorManager.registerListener(this, accel, SensorManager.SENSOR_DELAY_NORMAL);
-                }
-                Sensor light = sensorManager.getDefaultSensor(Sensor.TYPE_LIGHT);
-                if (light != null) {
-                    sensorManager.registerListener(this, light, SensorManager.SENSOR_DELAY_NORMAL);
-                }
+        serviceStarted = true;
+        evaluateDormancyState(false);
+    }
+
+    public synchronized void onUserUnlockedScreen() {
+        // User woke up and unlocked phone: clear overnight sleep-in latch
+        overnightSessionLatched = false;
+        evaluateDormancyState(true);
+    }
+
+    public synchronized void onEnvironmentChanged() {
+        evaluateDormancyState(false);
+    }
+
+    public synchronized void evaluateDormancyState(boolean forceUnlocked) {
+        if (!serviceStarted) return;
+        Calendar cal = Calendar.getInstance();
+        int hr = cal.get(Calendar.HOUR_OF_DAY);
+        int min = cal.get(Calendar.MINUTE);
+        int sec = cal.get(Calendar.SECOND);
+        long nowSec = System.currentTimeMillis() / 1000L;
+
+        PowerManager pm = (PowerManager) appCtx.getSystemService(Context.POWER_SERVICE);
+        KeyguardManager km = (KeyguardManager) appCtx.getSystemService(Context.KEYGUARD_SERVICE);
+        boolean interactive = pm != null && pm.isInteractive();
+        boolean locked = km != null && km.isKeyguardLocked();
+        // Consider user actively using phone if screen is interactive AND unlocked
+        boolean activelyUsingPhone = forceUnlocked || (interactive && !locked);
+        boolean charging = SomnusStore.isDeviceCharging(appCtx);
+        long napUntil = SomnusStore.getNapUntilSec(appCtx);
+
+        int mod = hr * 60 + min;
+        if (!activelyUsingPhone && ((mod >= SomnusCore.NOCTURNAL_START_MOD) || (mod < SomnusCore.NOCTURNAL_END_MOD))) {
+            overnightSessionLatched = true;
+        }
+
+        boolean shouldSample = SomnusCore.shouldRunBedsideSampler(
+            hr,
+            min,
+            activelyUsingPhone,
+            charging,
+            overnightSessionLatched,
+            napUntil,
+            nowSec
+        );
+
+        timerHandler.removeCallbacks(nocturnalWakeupCheck);
+
+        if (shouldSample) {
+            if (!hardwareSampling) {
+                engageHardwareSensors();
+            } else {
+                syncMicState();
             }
-            long nowMs = System.currentTimeMillis();
-            long delayMs = 60_000L - (nowMs % 60_000L) + 150L;
-            timerHandler.postDelayed(minuteTick, Math.max(10_000L, delayMs));
+        } else {
+            if (hardwareSampling) {
+                enterDormancy();
+            }
+            // Schedule a single zero-polling wakeup at 20:30 if screen is already off before bedtime
+            long delayToNightMs = SomnusCore.millisUntilNextNocturnalStart(hr, min, sec);
+            timerHandler.postDelayed(nocturnalWakeupCheck, delayToNightMs);
+        }
+    }
+
+    private void engageHardwareSensors() {
+        hardwareSampling = true;
+        gravityInit = false;
+        motionSumSqMg = 0.0;
+        motionSamples = 0;
+        motionPeaks = 0;
+        luxSum = 0.0;
+        luxSamples = 0;
+        if (sensorManager != null) {
+            Sensor accel = sensorManager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER);
+            if (accel != null) {
+                sensorManager.registerListener(this, accel, SensorManager.SENSOR_DELAY_NORMAL);
+            }
+            Sensor light = sensorManager.getDefaultSensor(Sensor.TYPE_LIGHT);
+            if (light != null) {
+                sensorManager.registerListener(this, light, SensorManager.SENSOR_DELAY_NORMAL);
+            }
         }
         syncMicState();
-    }
-
-    public synchronized void syncMicState() {
-        boolean wantMic = running && hasMicPermission(appCtx) && SomnusStore.isCoughMicEnabled(appCtx);
-        if (wantMic && !micLoopActive) {
-            micLoopActive = true;
-            micThread = new Thread(this::runMicLoop, "somnus-cough-dsp");
-            micThread.setDaemon(true);
-            micThread.start();
-        } else if (!wantMic && micLoopActive) {
-            micLoopActive = false;
-            if (micThread != null) {
-                micThread.interrupt();
-                micThread = null;
-            }
-        }
-    }
-
-    public synchronized void stop() {
-        running = false;
-        micLoopActive = false;
         timerHandler.removeCallbacks(minuteTick);
+        long nowMs = System.currentTimeMillis();
+        long delayMs = 60_000L - (nowMs % 60_000L) + 150L;
+        timerHandler.postDelayed(minuteTick, Math.max(10_000L, delayMs));
+        if (onStateOrEpochChanged != null) onStateOrEpochChanged.run();
+    }
+
+    private void enterDormancy() {
+        hardwareSampling = false;
+        timerHandler.removeCallbacks(minuteTick);
+        stopMicLoop();
         if (sensorManager != null) {
             try {
                 sensorManager.unregisterListener(this);
             } catch (Throwable ignored) {
             }
         }
+        if (onStateOrEpochChanged != null) onStateOrEpochChanged.run();
+    }
+
+    public synchronized void syncMicState() {
+        boolean wantMic = serviceStarted && hardwareSampling
+            && hasMicPermission(appCtx) && SomnusStore.isCoughMicEnabled(appCtx);
+        if (wantMic && !micLoopActive) {
+            micLoopActive = true;
+            micThread = new Thread(this::runMicLoop, "somnus-cough-dsp");
+            micThread.setDaemon(true);
+            micThread.start();
+        } else if (!wantMic && micLoopActive) {
+            stopMicLoop();
+        }
+    }
+
+    private void stopMicLoop() {
+        micLoopActive = false;
         if (micThread != null) {
             micThread.interrupt();
             micThread = null;
         }
+    }
+
+    public synchronized void stop() {
+        serviceStarted = false;
+        overnightSessionLatched = false;
+        timerHandler.removeCallbacks(nocturnalWakeupCheck);
+        enterDormancy();
+    }
+
+    public boolean isHardwareSampling() {
+        return hardwareSampling;
     }
 
     public boolean isMicRunning() {
@@ -173,7 +276,7 @@ public final class BedsideEpochSampler implements SensorEventListener {
 
     @Override
     public synchronized void onSensorChanged(SensorEvent event) {
-        if (event == null || event.sensor == null) return;
+        if (!hardwareSampling || event == null || event.sensor == null) return;
         int type = event.sensor.getType();
         if (type == Sensor.TYPE_ACCELEROMETER && event.values.length >= 3) {
             float x = event.values[0];
@@ -227,8 +330,6 @@ public final class BedsideEpochSampler implements SensorEventListener {
             luxSamples = 0;
         }
         SomnusCore.AcousticSnapshot ac = coughTracker.drainMinute();
-        PowerManager pm = (PowerManager) appCtx.getSystemService(Context.POWER_SERVICE);
-        boolean interactive = pm != null && pm.isInteractive();
         boolean charging = SomnusStore.isDeviceCharging(appCtx);
         long minuteTs = ((System.currentTimeMillis() / 1000L) / 60L) * 60L;
 
@@ -241,9 +342,9 @@ public final class BedsideEpochSampler implements SensorEventListener {
             ac.peakDb,
             ac.disturbedSec,
             lux,
-            interactive,
+            false,
             charging
         );
-        SomnusStore.enqueueEpochAsync(appCtx, epochJson, ac.coughCount, onEpochFlushed);
+        SomnusStore.enqueueEpochAsync(appCtx, epochJson, ac.coughCount, onStateOrEpochChanged);
     }
 }

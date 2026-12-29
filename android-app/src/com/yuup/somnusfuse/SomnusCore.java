@@ -29,8 +29,48 @@ public final class SomnusCore {
     public static final int DEFAULT_PORT = 8940;
     public static final int MAX_QUEUE = 240;
     public static final int MAX_EPOCH_QUEUE = 720; // 12 hours of 1-minute biometric epochs
+    public static final int NOCTURNAL_START_MOD = 20 * 60 + 30; // 20:30
+    public static final int NOCTURNAL_END_MOD = 10 * 60;        // 10:00
 
     private SomnusCore() {}
+
+    /**
+     * Determines whether active bedside sensors (16 kHz cough DSP + accelerometer + lux + 60s timer)
+     * should run right now or stay 100% dormant to preserve daytime battery.
+     */
+    public static boolean shouldRunBedsideSampler(
+        int localHour,
+        int localMinute,
+        boolean screenUnlockedOrInteractive,
+        boolean isCharging,
+        boolean continuingOvernightSleep,
+        long forceNapUntilSec,
+        long nowSec
+    ) {
+        if (screenUnlockedOrInteractive) {
+            return false;
+        }
+        if (forceNapUntilSec > nowSec) {
+            return true;
+        }
+        int mod = (localHour % 24) * 60 + (localMinute % 60);
+        boolean inNightWindow = (mod >= NOCTURNAL_START_MOD) || (mod < NOCTURNAL_END_MOD);
+        if (inNightWindow || continuingOvernightSleep) {
+            return true;
+        }
+        // Daytime (10:00..20:30) after waking: dormant on battery (0% drain), active only if charging with screen off
+        return isCharging;
+    }
+
+    public static long millisUntilNextNocturnalStart(int localHour, int localMinute, int localSecond) {
+        int nowSecOfDay = ((localHour % 24) * 3600) + ((localMinute % 60) * 60) + (localSecond % 60);
+        int targetSecOfDay = NOCTURNAL_START_MOD * 60;
+        int deltaSec = targetSecOfDay - nowSecOfDay;
+        if (deltaSec <= 0) {
+            deltaSec += 86400;
+        }
+        return (deltaSec + 2L) * 1000L;
+    }
 
     /**
      * Privacy-preserving in-RAM acoustic transient & cough-burst tracker (16 kHz, 1024-sample / 64 ms frames).
