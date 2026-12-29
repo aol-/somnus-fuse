@@ -12,6 +12,11 @@ cp -r "$REPO_DIR/somnus_fuse" "$SHARE_DIR/somnus_fuse"
 install -Dm755 "$REPO_DIR/somnus-fuse" "$SHARE_DIR/somnus-fuse"
 ln -sf "$SHARE_DIR/somnus-fuse" "$BIN_DIR/somnus-fuse"
 
+LATEST_APK="$(ls -1t "$REPO_DIR"/dist/somnus-fuse-v*.apk 2>/dev/null | head -n 1 || true)"
+if [ -n "$LATEST_APK" ] && [ -f "$LATEST_APK" ]; then
+    install -Dm644 "$LATEST_APK" "$SHARE_DIR/somnus-fuse.apk"
+fi
+
 install -Dm644 "$REPO_DIR/systemd/somnus-fuse.service" "$UNIT_DIR/somnus-fuse.service"
 systemctl --user daemon-reload
 systemctl --user enable somnus-fuse.service

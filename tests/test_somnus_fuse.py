@@ -245,7 +245,13 @@ class TestSomnusFuse(unittest.TestCase):
                 daemon.cfg["pairing_key"] = "NlOL1Vsy"
                 self.assertTrue(daemon.check_pairing_key("N10L1Vsy"))
                 self.assertTrue(daemon.check_pairing_key("nIoL1vsy"))
-                self.assertEqual(daemon.resolve_base_url("192.168.1.58:8940"), "http://192.168.1.58:8940")
+                self.assertEqual(daemon.resolve_base_url("192.168.1.10:8940"), "http://192.168.1.10:8940")
+
+                # 6. Auto-pair endpoint for native Android companion app
+                with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/v1/auto-pair", timeout=3) as r:
+                    ap = json.loads(r.read().decode())
+                    self.assertTrue(ap["ok"])
+                    self.assertEqual(ap["api_token"], "secret_test_token_123")
             finally:
                 daemon.stop()
                 httpd.shutdown()

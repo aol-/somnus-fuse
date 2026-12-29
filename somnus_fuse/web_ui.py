@@ -5,6 +5,7 @@ from __future__ import annotations
 import html
 import json
 from typing import Any
+from urllib.parse import quote
 
 from . import __version__
 from .android_templates import build_android_endpoints, generate_qr_svg
@@ -727,9 +728,11 @@ def render_dashboard_html(*, api_token_hint: str = "", lan_setup_url: str = "") 
 
 
 def render_setup_html(*, lan_base_url: str, setup_url_with_key: str, api_token: str, phone_paired: bool) -> str:
-    """Render the 1-tap Android pairing & webhook onboarding page with scannable SVG QR code."""
+    """Render the unified 1-link Android app + auto-pairing onboarding page."""
     ep = build_android_endpoints(lan_base_url, api_token)
-    qr_svg = generate_qr_svg(setup_url_with_key)
+    apk_url = f"{lan_base_url.rstrip('/')}/apk"
+    deep_link = f"somnusfuse://pair?server={quote(lan_base_url.rstrip('/'), safe='')}&token={quote(api_token, safe='')}"
+    qr_svg = generate_qr_svg(apk_url)
     paired_badge = (
         '<span class="badge ok">✅ ANDROID PHONE CONNECTED & STREAMING</span>'
         if phone_paired
@@ -741,7 +744,7 @@ def render_setup_html(*, lan_base_url: str, setup_url_with_key: str, api_token: 
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Somnus Fuse // 1-Tap Android Passive Sensor Pairing</title>
+  <title>Somnus Fuse // 1-Tap Android App &amp; Sensor Bundle</title>
   <link rel="icon" type="image/svg+xml" href="/icon.svg">
   <style>
     :root {{
@@ -753,15 +756,16 @@ def render_setup_html(*, lan_base_url: str, setup_url_with_key: str, api_token: 
     body {{ background: var(--bg); color: var(--text); font-family: system-ui, sans-serif; padding: 22px 16px 60px; line-height: 1.55; }}
     .wrap {{ max-width: 860px; margin: 0 auto; }}
     .card {{ background: var(--card); border: 1px solid var(--border); border-radius: 13px; padding: 20px; margin-bottom: 16px; }}
+    .card-hero {{ border-color: rgba(52, 211, 153, 0.55); box-shadow: 0 0 28px rgba(52, 211, 153, 0.08); }}
     h1 {{ font-size: 1.35rem; margin-bottom: 6px; }}
-    h2 {{ font-size: 1.02rem; margin-bottom: 8px; color: var(--cyan); }}
+    h2 {{ font-size: 1.05rem; margin-bottom: 8px; color: var(--cyan); }}
     p {{ font-size: 0.88rem; color: var(--muted); margin-bottom: 10px; }}
     .badge {{ display: inline-block; padding: 5px 11px; border-radius: 999px; font-family: var(--mono); font-size: 0.74rem; font-weight: 700; }}
     .badge.ok {{ background: rgba(52,211,153,0.14); color: var(--emerald); border: 1px solid rgba(52,211,153,0.45); }}
     .badge.warn {{ background: rgba(251,191,36,0.14); color: var(--amber); border: 1px solid rgba(251,191,36,0.45); }}
-    .qr-grid {{ display: grid; grid-template-columns: 210px 1fr; gap: 20px; align-items: center; }}
+    .qr-grid {{ display: grid; grid-template-columns: 200px 1fr; gap: 22px; align-items: center; }}
     @media (max-width: 640px) {{ .qr-grid {{ grid-template-columns: 1fr; }} }}
-    .qr-box {{ background: #fff; padding: 12px; border-radius: 12px; width: 196px; height: 196px; display: flex; align-items: center; justify-content: center; margin: 0 auto; }}
+    .qr-box {{ background: #fff; padding: 12px; border-radius: 12px; width: 188px; height: 188px; display: flex; align-items: center; justify-content: center; margin: 0 auto; }}
     .qr-box svg {{ width: 100%; height: 100%; }}
     .url-row {{ display: flex; gap: 8px; align-items: center; margin: 7px 0 12px; flex-wrap: wrap; }}
     code.url {{
@@ -771,84 +775,74 @@ def render_setup_html(*, lan_base_url: str, setup_url_with_key: str, api_token: 
     }}
     button, a.btn {{
       background: rgba(56,189,248,0.15); color: var(--cyan); border: 1px solid rgba(56,189,248,0.5);
-      padding: 8px 14px; border-radius: 8px; font-weight: 700; font-size: 0.8rem; cursor: pointer;
-      text-decoration: none; display: inline-flex; align-items: center; gap: 6px;
+      padding: 10px 16px; border-radius: 9px; font-weight: 700; font-size: 0.84rem; cursor: pointer;
+      text-decoration: none; display: inline-flex; align-items: center; gap: 7px;
     }}
     button:hover, a.btn:hover {{ background: var(--cyan); color: #050a12; }}
-    .btn-green {{ background: rgba(52,211,153,0.18); color: var(--emerald); border-color: rgba(52,211,153,0.55); }}
-    .btn-green:hover {{ background: var(--emerald); color: #050a12; }}
-    ol {{ padding-left: 20px; font-size: 0.86rem; color: var(--text); }}
-    ol li {{ margin-bottom: 6px; }}
+    .btn-hero {{
+      background: linear-gradient(135deg, rgba(52,211,153,0.24), rgba(56,189,248,0.22));
+      color: var(--emerald); border: 1px solid rgba(52,211,153,0.7);
+      font-size: 0.96rem; padding: 13px 20px;
+    }}
+    .btn-hero:hover {{ background: var(--emerald); color: #050a12; }}
+    details summary {{ cursor: pointer; color: var(--muted); font-size: 0.84rem; font-weight: 600; padding: 4px 0; }}
   </style>
 </head>
 <body>
   <div class="wrap">
     <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:16px;">
       <div>
-        <h1>📱 Somnus Fuse — Android Zero-Touch Pairing</h1>
+        <h1>📱 Somnus Fuse — 1-Tap Android Sensor App</h1>
         <div id="pairBadgeWrap">{paired_badge}</div>
       </div>
       <a class="btn" href="{html.escape(ep['mobile_pwa_url'])}">&larr; Open Sleep Dashboard</a>
     </div>
 
-    <div class="card">
+    <div class="card card-hero">
       <div class="qr-grid">
         <div class="qr-box">{qr_svg}</div>
         <div>
-          <h2>Step 1 — Scan QR on Your Android Phone (Home Wi-Fi)</h2>
-          <p>Point your Android camera at this QR code (or open the URL below on Wi-Fi), then tap <strong>Verify Connection Now</strong> on your phone to confirm instant LAN reachability and silence daily pairing reminders:</p>
+          <h2 style="color:var(--emerald);">All-in-One Native Android App (Zero MacroDroid / Zero URL Copying)</h2>
+          <p>Tap once below (or scan the QR code) to install the lightweight <strong>Somnus Fuse Android App</strong> (~60 KB). The moment you open it on home Wi-Fi, it <strong>auto-discovers your PC</strong>, arms all 5 passive sleep sensors (<em>Screen Unlocked, Screen On, Screen Off, Charger Plugged/Unplugged, Offline Queue &amp; Boot Resume</em>), and embeds your live Sleep Observatory:</p>
+          <div style="display:flex;flex-wrap:wrap;gap:10px;margin:14px 0 10px;">
+            <a class="btn btn-hero" href="/apk">&#11015; Download &amp; Install Android App (.apk)</a>
+            <a class="btn" href="{html.escape(deep_link)}">&#9889; Already Installed? 1-Tap Instant Link</a>
+          </div>
           <div class="url-row">
-            <code class="url" id="uSetup">{html.escape(setup_url_with_key)}</code>
-            <button type="button" onclick="copyEl('uSetup', this)">Copy Link</button>
+            <code class="url" id="uApk">{html.escape(apk_url)}</code>
+            <button type="button" onclick="copyEl('uApk', this)">Copy Single APK Link</button>
           </div>
-          <div style="display:flex;flex-wrap:wrap;gap:10px;margin-top:10px;">
-            <button type="button" class="btn-green" id="btnVerify" onclick="sendTestPing()">⚡ Verify Connection Now</button>
-            <a class="btn" href="{html.escape(ep['mobile_pwa_url'])}">📲 Launch Mobile Observatory PWA</a>
-          </div>
-          <div id="verifyMsg" style="font-family:var(--mono);font-size:0.78rem;margin-top:10px;color:var(--emerald);"></div>
+          <div id="verifyMsg" style="font-family:var(--mono);font-size:0.78rem;margin-top:6px;color:var(--emerald);"></div>
         </div>
       </div>
     </div>
 
     <div class="card">
-      <h2>Step 2A (Recommended) — MacroDroid Zero-Touch Passive Webhooks (Free, 0% Battery Drain)</h2>
-      <p>Install <strong>MacroDroid</strong> on Android, create 3 tiny background triggers (Screen Unlocked, Screen Off, Power Connected/Disconnected) &rarr; Action: <strong>Applications &rarr; Open Website / HTTP GET</strong>, and paste these pre-authenticated 1-tap URLs (zero headers or JSON typing required):</p>
-
-      <div style="font-size:0.78rem;font-weight:700;margin-top:8px;">1. Trigger: Screen Unlocked &rarr; HTTP GET:</div>
-      <div class="url-row">
-        <code class="url" id="uUnlock">{html.escape(ep['unlock_ping_url'])}</code>
-        <button type="button" onclick="copyEl('uUnlock', this)">Copy</button>
-      </div>
-
-      <div style="font-size:0.78rem;font-weight:700;">2. Trigger: Screen Off &rarr; HTTP GET:</div>
-      <div class="url-row">
-        <code class="url" id="uOff">{html.escape(ep['screen_off_ping_url'])}</code>
-        <button type="button" onclick="copyEl('uOff', this)">Copy</button>
-      </div>
-
-      <div style="font-size:0.78rem;font-weight:700;">3. Trigger: Power Connected / Disconnected &rarr; HTTP GET:</div>
-      <div class="url-row">
-        <code class="url" id="uChgOn">{html.escape(ep['charge_on_ping_url'])}</code>
-        <button type="button" onclick="copyEl('uChgOn', this)">Copy Plugged</button>
-      </div>
-      <div class="url-row">
-        <code class="url" id="uChgOff">{html.escape(ep['charge_off_ping_url'])}</code>
-        <button type="button" onclick="copyEl('uChgOff', this)">Copy Unplugged</button>
-      </div>
-    </div>
-
-    <div class="card">
-      <h2>Step 2B (Alternative) — Tasker 1-Tap Profile Import or Sleep as Android Webhook</h2>
-      <p>Using <strong>Tasker</strong>? Download and import all 3 passive screen &amp; power profiles in a single tap:</p>
-      <div style="margin-bottom:14px;">
-        <a class="btn btn-green" href="/setup/somnus-fuse.prf.xml?token={html.escape(api_token)}" download="somnus-fuse.prf.xml">⬇ Download Tasker Profile (somnus-fuse.prf.xml)</a>
-        <a class="btn" href="/setup/somnus-termux.sh?token={html.escape(api_token)}" download="somnus-termux.sh">⬇ Termux Passive Script</a>
-      </div>
-      <p>Using <strong>Sleep as Android</strong>? Open <em>Settings &rarr; Services &rarr; Webhooks</em> and paste this URL:</p>
-      <div class="url-row">
-        <code class="url" id="uSaa">{html.escape(ep['sleep_as_android_url'])}</code>
-        <button type="button" onclick="copyEl('uSaa', this)">Copy Webhook URL</button>
-      </div>
+      <details>
+        <summary>&#9662; Optional Alternatives: External Tasker / MacroDroid / Sleep as Android Webhooks</summary>
+        <div style="margin-top:14px;">
+          <p>Prefer using an existing automation app instead of the native Somnus Fuse APK?</p>
+          <div style="display:flex;flex-wrap:wrap;gap:10px;margin-bottom:14px;">
+            <a class="btn" href="/setup/somnus-fuse.prf.xml?token={html.escape(api_token)}" download="somnus-fuse.prf.xml">&#11015; Tasker All-in-One Profile (.prf.xml)</a>
+            <a class="btn" href="/setup/somnus-termux.sh?token={html.escape(api_token)}" download="somnus-termux.sh">&#11015; Termux Script (.sh)</a>
+            <a class="btn" href="{html.escape(ep['mobile_pwa_url'])}">&#128242; Browser-Only PWA</a>
+          </div>
+          <div style="font-size:0.78rem;font-weight:700;">Sleep as Android Webhook URL (Settings &rarr; Services &rarr; Webhooks):</div>
+          <div class="url-row">
+            <code class="url" id="uSaa">{html.escape(ep['sleep_as_android_url'])}</code>
+            <button type="button" onclick="copyEl('uSaa', this)">Copy</button>
+          </div>
+          <div style="font-size:0.78rem;font-weight:700;">MacroDroid GET URLs (Unlock / Screen Off / Power):</div>
+          <div class="url-row">
+            <code class="url" id="uUnlock">{html.escape(ep['unlock_ping_url'])}</code>
+            <button type="button" onclick="copyEl('uUnlock', this)">Copy Unlock</button>
+          </div>
+          <div class="url-row">
+            <code class="url" id="uOff">{html.escape(ep['screen_off_ping_url'])}</code>
+            <button type="button" onclick="copyEl('uOff', this)">Copy Off</button>
+          </div>
+        </div>
+      </details>
     </div>
   </div>
 
@@ -864,19 +858,14 @@ def render_setup_html(*, lan_base_url: str, setup_url_with_key: str, api_token: 
     }}
     async function sendTestPing() {{
       const msg = document.getElementById('verifyMsg');
-      msg.textContent = 'Sending test telemetry ping...';
       try {{
         const r = await fetch({json.dumps(ep['test_ping_url'])}, {{ method: 'POST' }});
         const j = await r.json();
         if (r.ok && j.ok) {{
-          msg.textContent = '✅ Connected! Android telemetry link verified at ' + new Date().toLocaleTimeString();
+          msg.textContent = '✅ Phone Wi-Fi link verified (' + new Date().toLocaleTimeString() + ') — install the APK above for background lock/power tracking.';
           document.getElementById('pairBadgeWrap').innerHTML = '<span class="badge ok">✅ ANDROID PHONE CONNECTED & STREAMING</span>';
-        }} else {{
-          msg.textContent = '⚠️ Error: ' + (j.error || r.status);
         }}
-      }} catch (err) {{
-        msg.textContent = '⚠️ Network error: ' + err;
-      }}
+      }} catch (err) {{}}
     }}
     if (/Android/i.test(navigator.userAgent || '')) {{
       sendTestPing();

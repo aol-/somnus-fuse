@@ -8,10 +8,11 @@ import hmac
 import html
 import ipaddress
 import json
+from pathlib import Path
 import threading
 import time
 from typing import Any
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, quote, urlparse
 
 from . import __version__
 from .analyzer import analyze_sleep_history, render_markdown_report
@@ -195,6 +196,18 @@ def make_handler(daemon: SomnusDaemon) -> type[BaseHTTPRequestHandler]:
             if getattr(self, "command", "GET") != "HEAD":
                 self.wfile.write(raw)
 
+        def _send_bytes(self, code: int, raw: bytes, content_type: str, extra_headers: dict[str, str] | None = None) -> None:
+            self.send_response(code)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(raw)))
+            self.send_header("Cache-Control", "no-store")
+            if extra_headers:
+                for hk, hv in extra_headers.items():
+                    self.send_header(hk, hv)
+            self.end_headers()
+            if getattr(self, "command", "GET") != "HEAD":
+                self.wfile.write(raw)
+
         def do_HEAD(self) -> None:
             self.do_GET()
 
@@ -231,6 +244,57 @@ def make_handler(daemon: SomnusDaemon) -> type[BaseHTTPRequestHandler]:
             # Allow GET webhook pings for MacroDroid / Tasker / HTTP Shortcuts convenience
             if path == "/api/v1/phone/ping":
                 self._handle_phone_ingest(query, {})
+                return
+
+            if path == "/api/v1/auto-pair":
+                if not self._is_authorized_setup(query):
+                    self._send_json(HTTPStatus.UNAUTHORIZED, {"ok": False, "error": "unauthorized"})
+                    return
+                req_base = daemon.resolve_base_url(self.headers.get("Host"))
+                self._send_json(
+                    HTTPStatus.OK,
+                    {
+                        "ok": True,
+                        "version": __version__,
+                        "server_url": req_base,
+                        "api_token": str(daemon.cfg["api_token"]),
+                    },
+                )
+                return
+
+            if path == "/pair":
+                if not self._is_authorized_setup(query):
+                    self._send_text(HTTPStatus.UNAUTHORIZED, self._render_pairing_prompt_html(), "text/html; charset=utf-8")
+                    return
+                req_base = daemon.resolve_base_url(self.headers.get("Host"))
+                deep = f"somnusfuse://pair?server={quote(req_base, safe='')}&token={quote(str(daemon.cfg['api_token']), safe='')}"
+                self.send_response(HTTPStatus.FOUND)
+                self.send_header("Location", deep)
+                self.end_headers()
+                return
+
+            if path in ("/apk", "/setup/somnus-fuse.apk"):
+                if not self._is_authorized_setup(query):
+                    self._send_text(HTTPStatus.UNAUTHORIZED, self._render_pairing_prompt_html(), "text/html; charset=utf-8")
+                    return
+                apk_candidates = [
+                    Path(__file__).resolve().parent.parent / "somnus-fuse.apk",
+                    Path(__file__).resolve().parent.parent / "dist" / f"somnus-fuse-v{__version__}.apk",
+                    Path.home() / ".local" / "share" / "somnus-fuse-app" / "somnus-fuse.apk",
+                ]
+                apk_file = next((p for p in apk_candidates if p.is_file()), None)
+                if apk_file is not None:
+                    self._send_bytes(
+                        HTTPStatus.OK,
+                        apk_file.read_bytes(),
+                        "application/vnd.android.package-archive",
+                        {"Content-Disposition": f'attachment; filename="somnus-fuse-v{__version__}.apk"'},
+                    )
+                    return
+                gh_release_apk = f"https://github.com/aol-/somnus-fuse/releases/download/v{__version__}/somnus-fuse-v{__version__}.apk"
+                self.send_response(HTTPStatus.FOUND)
+                self.send_header("Location", gh_release_apk)
+                self.end_headers()
                 return
 
             if path == "/setup":

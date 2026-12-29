@@ -3,6 +3,7 @@ __pycache__/
 *$py.class
 dist/
 build/
+android-app/build/
 *.egg-info/
 .env
 *.db
