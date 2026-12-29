@@ -23,9 +23,16 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "discord_webhook_url": "",
     "phone_lan_ip": "",
     "privacy_strip_titles": True,
+    "lan_trust_setup": True,
     "api_token": "",
     "pairing_key": "",
 }
+
+UNAMBIGUOUS_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+
+
+def generate_pairing_code(length: int = 8) -> str:
+    return "".join(secrets.choice(UNAMBIGUOUS_ALPHABET) for _ in range(length))
 
 
 def get_config_dir() -> Path:
@@ -73,7 +80,7 @@ def load_config(config_path: Path | None = None) -> dict[str, Any]:
         cfg["api_token"] = secrets.token_urlsafe(32)
         changed = True
     if not cfg.get("pairing_key"):
-        cfg["pairing_key"] = secrets.token_urlsafe(16)
+        cfg["pairing_key"] = generate_pairing_code(8)
         changed = True
 
     # Environment variable overrides (never written back to disk automatically)

@@ -240,6 +240,12 @@ class TestSomnusFuse(unittest.TestCase):
                 norm = normalize_phone_webhook({"event": "sleep_tracking_started", "bat": "91%"})
                 self.assertEqual(norm["kind"], "phone_sleep_start")
                 self.assertEqual(norm["payload"]["battery"], 91)
+
+                # 5. Ambiguous mobile pairing key normalization (l/I/1 and O/0) + dynamic Host base URL
+                daemon.cfg["pairing_key"] = "NlOL1Vsy"
+                self.assertTrue(daemon.check_pairing_key("N10L1Vsy"))
+                self.assertTrue(daemon.check_pairing_key("nIoL1vsy"))
+                self.assertEqual(daemon.resolve_base_url("192.168.1.58:8940"), "http://192.168.1.58:8940")
             finally:
                 daemon.stop()
                 httpd.shutdown()

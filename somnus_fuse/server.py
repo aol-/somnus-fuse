@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import hmac
+import html
+import ipaddress
 import json
 import threading
 import time
-from http import HTTPStatus
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 from urllib.parse import parse_qs, urlparse
 
@@ -22,21 +24,68 @@ from .web_ui import ICON_SVG, render_dashboard_html, render_setup_html
 
 
 def _is_loopback(ip: str) -> bool:
-    return ip in ("127.0.0.1", "::1", "::ffff:127.0.0.1")
+    if ip in ("127.0.0.1", "::1", "::ffff:127.0.0.1"):
+        return True
+    try:
+        addr = ipaddress.ip_address(ip)
+        if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped:
+            addr = addr.ipv4_mapped
+        return addr.is_loopback
+    except ValueError:
+        return False
+
+
+def _is_private_lan(ip: str) -> bool:
+    if _is_loopback(ip):
+        return True
+    try:
+        addr = ipaddress.ip_address(ip)
+        if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped:
+            addr = addr.ipv4_mapped
+        return bool(addr.is_private or addr.is_link_local)
+    except ValueError:
+        return False
+
+
+def _normalize_ambiguous_key(s: str) -> str:
+    """Fold easily confused characters (l/I/1 and o/O/0) so manual mobile typing still matches."""
+    return (
+        s.strip()
+        .replace("l", "1")
+        .upper()
+        .replace("I", "1")
+        .replace("O", "0")
+    )
 
 
 class SomnusDaemon:
     def __init__(self, db: SomnusDB, cfg: dict[str, Any]) -> None:
         self.db = db
         self.cfg = cfg
-        self.lan_ip = detect_lan_ip()
-        port = int(cfg.get("port", 8940))
-        self.lan_base_url = f"http://{self.lan_ip}:{port}"
-        self.setup_url_with_key = f"{self.lan_base_url}/setup?k={cfg['pairing_key']}"
         self.pc_monitor = LivePCMonitor(db)
-        self.notifier = PairingNotifier(db, cfg, self.setup_url_with_key)
         self._stop_event = threading.Event()
         self.last_pc_probe: dict[str, Any] = {}
+        self.notifier = PairingNotifier(db, cfg, self.setup_url_with_key)
+
+    @property
+    def lan_ip(self) -> str:
+        return detect_lan_ip()
+
+    @property
+    def lan_base_url(self) -> str:
+        port = int(self.cfg.get("port", 8940))
+        return f"http://{self.lan_ip}:{port}"
+
+    @property
+    def setup_url_with_key(self) -> str:
+        return f"{self.lan_base_url}/setup?k={self.cfg['pairing_key']}"
+
+    def resolve_base_url(self, host_header: str | None = None) -> str:
+        if host_header:
+            h = host_header.strip()
+            if h and not h.startswith("127.") and not h.startswith("localhost") and not h.startswith("[::1]"):
+                return f"http://{h}"
+        return self.lan_base_url
 
     def check_token(self, provided: str | None) -> bool:
         expected = str(self.cfg.get("api_token") or "")
@@ -48,7 +97,9 @@ class SomnusDaemon:
         expected = str(self.cfg.get("pairing_key") or "")
         if not expected or not provided:
             return False
-        return hmac.compare_digest(expected, provided.strip())
+        if hmac.compare_digest(expected, provided.strip()):
+            return True
+        return hmac.compare_digest(_normalize_ambiguous_key(expected), _normalize_ambiguous_key(provided))
 
     def start_background_loop(self) -> threading.Thread:
         def _loop() -> None:
@@ -96,12 +147,30 @@ def make_handler(daemon: SomnusDaemon) -> type[BaseHTTPRequestHandler]:
             return daemon.check_token(tok)
 
         def _is_authorized_setup(self, query: dict[str, list[str]]) -> bool:
-            if _is_loopback(self._client_ip()):
+            ip = self._client_ip()
+            if _is_loopback(ip):
                 return True
             if self._is_authorized_read(query):
                 return True
+            if bool(daemon.cfg.get("lan_trust_setup", True)) and _is_private_lan(ip):
+                return True
             k = query.get("k", [""])[0]
             return daemon.check_pairing_key(k)
+
+        def _render_pairing_prompt_html(self) -> str:
+            return (
+                "<!DOCTYPE html><html lang='en'><head><meta charset='UTF-8'>"
+                "<meta name='viewport' content='width=device-width,initial-scale=1.0'>"
+                "<title>Somnus Fuse — Enter Pairing Key</title></head>"
+                "<body style='background:#060b14;color:#e6eefc;font-family:system-ui,sans-serif;padding:28px;'>"
+                "<div style='max-width:420px;margin:40px auto;background:#0e182a;border:1px solid #1e3558;border-radius:12px;padding:22px;'>"
+                "<h2 style='margin:0 0 10px;color:#38bdf8;'>Somnus Fuse — Android Pairing</h2>"
+                "<p style='font-size:0.9rem;color:#8ca4c8;margin:0 0 14px;'>Enter the pairing key shown on your desktop (<code>somnus-fuse pair-url</code> or <code>http://127.0.0.1:8940/setup</code>):</p>"
+                "<form method='GET' action='/setup' style='display:flex;gap:8px;'>"
+                "<input name='k' placeholder='Pairing key' required style='flex:1;padding:9px 11px;border-radius:8px;border:1px solid #2d4c7c;background:#09111f;color:#fff;font-family:monospace;'>"
+                "<button type='submit' style='padding:9px 15px;border-radius:8px;border:1px solid #38bdf8;background:#132a46;color:#38bdf8;font-weight:700;cursor:pointer;'>Unlock</button>"
+                "</form></div></body></html>"
+            )
 
         def _send_json(self, code: int, data: dict[str, Any]) -> None:
             raw = json.dumps(data, separators=(",", ":")).encode("utf-8")
@@ -166,15 +235,14 @@ def make_handler(daemon: SomnusDaemon) -> type[BaseHTTPRequestHandler]:
 
             if path == "/setup":
                 if not self._is_authorized_setup(query):
-                    self._send_json(
-                        HTTPStatus.UNAUTHORIZED,
-                        {"ok": False, "error": "unauthorized_setup_scan_qr_from_desktop"},
-                    )
+                    self._send_text(HTTPStatus.UNAUTHORIZED, self._render_pairing_prompt_html(), "text/html; charset=utf-8")
                     return
                 paired = bool(daemon.db.get_meta("phone_paired_at"))
+                req_base = daemon.resolve_base_url(self.headers.get("Host"))
+                setup_link = f"{req_base}/setup?k={daemon.cfg['pairing_key']}"
                 body = render_setup_html(
-                    lan_base_url=daemon.lan_base_url,
-                    setup_url_with_key=daemon.setup_url_with_key,
+                    lan_base_url=req_base,
+                    setup_url_with_key=setup_link,
                     api_token=str(daemon.cfg["api_token"]),
                     phone_paired=paired,
                 )
@@ -185,7 +253,8 @@ def make_handler(daemon: SomnusDaemon) -> type[BaseHTTPRequestHandler]:
                 if not self._is_authorized_setup(query):
                     self._send_json(HTTPStatus.UNAUTHORIZED, {"ok": False, "error": "unauthorized"})
                     return
-                xml_body = build_tasker_profile_xml(daemon.lan_base_url, str(daemon.cfg["api_token"]))
+                req_base = daemon.resolve_base_url(self.headers.get("Host"))
+                xml_body = build_tasker_profile_xml(req_base, str(daemon.cfg["api_token"]))
                 self._send_text(
                     HTTPStatus.OK,
                     xml_body,
@@ -198,7 +267,8 @@ def make_handler(daemon: SomnusDaemon) -> type[BaseHTTPRequestHandler]:
                 if not self._is_authorized_setup(query):
                     self._send_json(HTTPStatus.UNAUTHORIZED, {"ok": False, "error": "unauthorized"})
                     return
-                sh_body = build_termux_agent_script(daemon.lan_base_url, str(daemon.cfg["api_token"]))
+                req_base = daemon.resolve_base_url(self.headers.get("Host"))
+                sh_body = build_termux_agent_script(req_base, str(daemon.cfg["api_token"]))
                 self._send_text(
                     HTTPStatus.OK,
                     sh_body,
@@ -208,6 +278,14 @@ def make_handler(daemon: SomnusDaemon) -> type[BaseHTTPRequestHandler]:
                 return
 
             if not self._is_authorized_read(query):
+                # Redirect private LAN browser visits on "/" directly to "/setup" instead of raw JSON 401
+                accept = (self.headers.get("Accept") or "").lower()
+                if path == "/" and ("text/html" in accept or "*/*" in accept):
+                    target = "/setup" if self._is_authorized_setup(query) else "/setup"
+                    self.send_response(HTTPStatus.FOUND)
+                    self.send_header("Location", target)
+                    self.end_headers()
+                    return
                 self._send_json(
                     HTTPStatus.UNAUTHORIZED,
                     {"ok": False, "error": "unauthorized_open_via_qr_setup_link"},

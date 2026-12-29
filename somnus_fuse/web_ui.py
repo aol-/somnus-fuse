@@ -878,6 +878,9 @@ def render_setup_html(*, lan_base_url: str, setup_url_with_key: str, api_token: 
         msg.textContent = '⚠️ Network error: ' + err;
       }}
     }}
+    if (/Android/i.test(navigator.userAgent || '')) {{
+      sendTestPing();
+    }}
   </script>
 </body>
 </html>
