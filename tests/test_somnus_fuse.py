@@ -395,6 +395,45 @@ class TestSomnusFuse(unittest.TestCase):
             bins_with_co2 = [b for b in night["granular"]["hypnogram_5m"] if b.get("co2_ppm") is not None]
             self.assertGreaterEqual(len(bins_with_co2), 3)
 
+    def test_fragmented_coughing_first_sleep_cycle_stitches_cleanly(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            db = SomnusDB(Path(tmp) / "frag.db")
+            t_eve = int(datetime.fromisoformat("2026-12-29T22:30:00-05:00").timestamp())
+            t_pc_off = int(datetime.fromisoformat("2026-12-29T23:30:00-05:00").timestamp())
+            t_ph_on_bed = int(datetime.fromisoformat("2026-12-29T23:35:00-05:00").timestamp())
+            t_sleep_1 = int(datetime.fromisoformat("2026-12-30T00:18:00-05:00").timestamp())
+            t_cough_wake = int(datetime.fromisoformat("2026-12-30T01:27:00-05:00").timestamp())
+            t_sleep_2 = int(datetime.fromisoformat("2026-12-30T02:28:00-05:00").timestamp())
+            t_morn_ph = int(datetime.fromisoformat("2026-12-30T05:42:00-05:00").timestamp())
+            t_morn_pc = int(datetime.fromisoformat("2026-12-30T06:56:00-05:00").timestamp())
+            t_now = int(datetime.fromisoformat("2026-12-30T08:00:00-05:00").timestamp())
+
+            db.insert_event(ts=t_eve, source="pc", kind="pc_wake", detail="keyboard")
+            db.insert_event(ts=t_pc_off, source="pc", kind="pc_sleep", detail="display_sleep")
+            db.insert_event(ts=t_ph_on_bed, source="phone", kind="phone_screen_on", detail="bat=84%")
+            db.insert_event(ts=t_sleep_1, source="phone", kind="phone_screen_off", detail="bat=79%")
+            # 69m first sleep cycle (00:18 -> 01:27), then 61m coughing phone awakening (01:27 -> 02:28)
+            db.insert_event(ts=t_cough_wake, source="phone", kind="phone_unlock", detail="bat=77%")
+            db.insert_event(ts=t_cough_wake + 25 * 60, source="phone", kind="phone_unlock", detail="bat=75%")
+            db.insert_event(ts=t_sleep_2, source="phone", kind="phone_screen_off", detail="bat=70%")
+            # Second sleep block (02:28 -> 05:42), morning phone unlock shuts off Night-Only sensor, PC wakes at 06:56
+            db.insert_event(ts=t_morn_ph, source="phone", kind="phone_unlock", detail="bat=61%")
+            db.insert_event(ts=t_morn_ph + 60, source="phone", kind="phone_screen_off", detail="bat=60%")
+            db.insert_event(ts=t_morn_pc, source="pc", kind="pc_wake", detail="keyboard")
+
+            epochs = []
+            for m in range((t_sleep_1 // 60) * 60, (t_cough_wake // 60) * 60, 60):
+                epochs.append({"minute_ts": m, "cough_count": 0, "motion_mg": 1.0, "motion_peaks": 0, "disturbed_sec": 0, "ambient_lux": 0.0})
+            for m in range((t_sleep_2 // 60) * 60, (t_morn_ph // 60) * 60, 60):
+                epochs.append({"minute_ts": m, "cough_count": 0, "motion_mg": 1.0, "motion_peaks": 0, "disturbed_sec": 0, "ambient_lux": 0.0})
+            db.upsert_minute_epochs(epochs)
+
+            analysis = analyze_sleep_history(db, dict(DEFAULT_CONFIG), days=2, now_ts=t_now)
+            night = [n for n in analysis["nights"] if n["night_date"] == "2026-12-29"][0]
+            self.assertEqual(night["sleep_start_hhmm"], "00:18")
+            self.assertEqual(night["wake_hhmm"], "05:42")
+            self.assertAlmostEqual(night["net_sleep_minutes"], 263, delta=5)
+
 
 if __name__ == "__main__":
     unittest.main()

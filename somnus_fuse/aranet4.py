@@ -118,35 +118,47 @@ def scan_aranet4_ble_once(scan_seconds: float = 3.2) -> list[dict[str, Any]]:
     except Exception:
         return []
 
-    def _extract_from_managed(objs: Any, now_epoch: int) -> list[dict[str, Any]]:
-        found: list[dict[str, Any]] = []
-        for _path, ifaces in objs.items():
-            dev = ifaces.get("org.bluez.Device1")
-            if not dev:
-                continue
-            mdata = dev.get("ManufacturerData")
-            if not mdata or ARANET_MANUFACTURER_ID not in mdata:
-                continue
-            raw_bytes = bytes(int(b) for b in mdata[ARANET_MANUFACTURER_ID])
-            name = str(dev.get("Name") or dev.get("Alias") or "Aranet4")
-            decoded = decode_aranet4_manufacturer_data(raw_bytes, now_ts=now_epoch, device_name=name)
-            if decoded is not None:
-                found.append(decoded)
-        return found
-
-    # Discover BlueZ adapter path (typically /org/bluez/hci0)
+    # Discover BlueZ adapter path (typically /org/bluez/hci0) and snapshot pre-scan cached payloads
     try:
         initial_objs = om.GetManagedObjects()
     except Exception:
         return []
 
+    pre_scan_raw: dict[str, bytes] = {}
     adapter_path: str | None = None
     for path, ifaces in initial_objs.items():
-        if "org.bluez.Adapter1" in ifaces:
+        if adapter_path is None and "org.bluez.Adapter1" in ifaces:
             adapter_path = str(path)
-            break
+        dev = ifaces.get("org.bluez.Device1")
+        if dev:
+            mdata = dev.get("ManufacturerData")
+            if mdata and ARANET_MANUFACTURER_ID in mdata:
+                pre_scan_raw[str(path)] = bytes(int(b) for b in mdata[ARANET_MANUFACTURER_ID])
+
     if not adapter_path:
         return []
+
+    def _extract_live_from_managed(objs: Any, now_epoch: int, *, require_changed: bool) -> list[dict[str, Any]]:
+        found: list[dict[str, Any]] = []
+        for path, ifaces in objs.items():
+            dev = ifaces.get("org.bluez.Device1")
+            if not dev:
+                continue
+            # BlueZ clears RSSI to None when discovery stops or device is out of range;
+            # require live RSSI so stale cached ManufacturerData is never re-logged.
+            if dev.get("RSSI") is None:
+                continue
+            mdata = dev.get("ManufacturerData")
+            if not mdata or ARANET_MANUFACTURER_ID not in mdata:
+                continue
+            raw_bytes = bytes(int(b) for b in mdata[ARANET_MANUFACTURER_ID])
+            if require_changed and pre_scan_raw.get(str(path)) == raw_bytes:
+                continue
+            name = str(dev.get("Name") or dev.get("Alias") or "Aranet4")
+            decoded = decode_aranet4_manufacturer_data(raw_bytes, now_ts=now_epoch, device_name=name)
+            if decoded is not None:
+                found.append(decoded)
+        return found
 
     adapter = dbus.Interface(bus.get_object("org.bluez", adapter_path), "org.bluez.Adapter1")
     adapter_props = dbus.Interface(bus.get_object("org.bluez", adapter_path), "org.freedesktop.DBus.Properties")
@@ -167,16 +179,18 @@ def scan_aranet4_ble_once(scan_seconds: float = 3.2) -> list[dict[str, Any]]:
             adapter.StartDiscovery()
             started_by_us = True
 
-        deadline = time.monotonic() + max(0.8, float(scan_seconds))
+        deadline = time.monotonic() + max(1.2, float(scan_seconds))
         results: list[dict[str, Any]] = []
         while time.monotonic() < deadline:
+            time.sleep(0.3)
             now_epoch = int(time.time())
             objs = om.GetManagedObjects()
-            results = _extract_from_managed(objs, now_epoch)
+            results = _extract_live_from_managed(objs, now_epoch, require_changed=True)
             if results:
-                break
-            time.sleep(0.25)
-        return results
+                return results
+        # Final fallback at deadline: accept if live RSSI is present even if payload bytes matched
+        objs = om.GetManagedObjects()
+        return _extract_live_from_managed(objs, int(time.time()), require_changed=False)
     except Exception:
         return []
     finally:

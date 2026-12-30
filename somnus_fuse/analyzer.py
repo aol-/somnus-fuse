@@ -760,13 +760,20 @@ def analyze_sleep_history(
         if run_s is not None:
             quiet_runs.append((run_s, n_slots))
 
-        # Merge micro-interruptions <= 2 min
+        # Merge micro-interruptions <= 2 min, EXCEPT when a morning phone unlock (>= 05:30)
+        # terminated Night-Only bedside biometric epoch sampling!
+        morning_bio_end_slot = max(0, (24 - boundary_hour) * 60 + 330)  # 05:30
         merged_runs: list[tuple[int, int]] = []
         for rs, re_m in quiet_runs:
             if merged_runs and (rs - merged_runs[-1][1]) <= 2:
-                merged_runs[-1] = (merged_runs[-1][0], re_m)
-            else:
-                merged_runs.append((rs, re_m))
+                prev_rs, prev_re = merged_runs[-1]
+                prev_end_had_bio = any((w_start + k * 60) in epoch_map for k in range(max(prev_rs, prev_re - 10), prev_re))
+                next_start_has_bio = any((w_start + k * 60) in epoch_map for k in range(rs, min(re_m, rs + 10)))
+                morning_sensor_stopped = prev_end_had_bio and (not next_start_has_bio) and prev_re >= morning_bio_end_slot
+                if not morning_sensor_stopped:
+                    merged_runs[-1] = (prev_rs, re_m)
+                    continue
+            merged_runs.append((rs, re_m))
 
         # Filter candidate nocturnal blocks overlapping [20:00 .. 12:30] -> slot offsets [240 .. 1230]
         nocturnal_start_slot = max(0, (20 - boundary_hour) * 60)  # 240 for 16:00 boundary
@@ -775,25 +782,37 @@ def analyze_sleep_history(
         deep_night_end = min(1440, (24 - boundary_hour) * 60 + 390)  # 06:30 (870)
         morning_cutoff_slot = min(1440, (24 - boundary_hour) * 60 + 360)  # 06:00 (840)
 
+        def _range_has_biometrics(s0: int, s1: int) -> bool:
+            return sum(1 for k in range(s0, s1) if (w_start + k * 60) in epoch_map) >= 5
+
+        late_night_slot = max(0, (22 - boundary_hour) * 60 + 30)  # 22:30
         core_blocks: list[tuple[int, int]] = []
         for rs, re_m in merged_runs:
             dur = re_m - rs
             overlap = min(re_m, nocturnal_end_slot) - max(rs, nocturnal_start_slot)
-            if dur >= 75 and overlap >= 60:
+            min_dur = 45 if (rs >= late_night_slot or _range_has_biometrics(rs, re_m)) else 75
+            if dur >= min_dur and overlap >= 40:
                 core_blocks.append((rs, re_m))
 
         # Stitch adjacent overnight sleep blocks separated by mid-sleep WASO <= 75 min,
-        # without stitching post-wake morning away-from-desk errands once >=6h sleep has completed past 06:00.
+        # without stitching post-wake morning away-from-desk errands once >=6h sleep has completed past 06:00
+        # or once Night-Only bedside phone biometrics already shut off on morning wakeup (>= 05:30).
         episodes: list[dict[str, Any]] = []
         for bs, be in core_blocks:
             if episodes:
                 prev = episodes[-1]
                 gap = bs - prev["end_slot"]
                 accum_net = (prev["end_slot"] - prev["start_slot"]) - prev["waso_min"]
+                prev_had_bio = _range_has_biometrics(prev["start_slot"], prev["end_slot"])
+                next_has_bio = _range_has_biometrics(bs, be)
+                biometric_morning_shutoff = (
+                    prev_had_bio
+                    and not next_has_bio
+                    and prev["end_slot"] >= (morning_cutoff_slot - 30)
+                )
                 already_woke_for_day = (
-                    prev["end_slot"] >= morning_cutoff_slot
-                    and accum_net >= 360
-                    and gap >= 12
+                    (prev["end_slot"] >= morning_cutoff_slot and accum_net >= 360 and gap >= 12)
+                    or biometric_morning_shutoff
                 )
                 if gap <= 75 and not already_woke_for_day:
                     prev["end_slot"] = be
