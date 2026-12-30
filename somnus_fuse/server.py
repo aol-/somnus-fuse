@@ -370,7 +370,13 @@ def make_handler(daemon: SomnusDaemon) -> type[BaseHTTPRequestHandler]:
 
             if path == "/":
                 setup_href = "/setup" if _is_loopback(self._client_ip()) else f"/setup?token={daemon.cfg['api_token']}"
-                html_doc = render_dashboard_html(lan_setup_url=setup_href)
+                tok_hint = "" if _is_loopback(self._client_ip()) else self._extract_token(query)
+                paired_now = bool(daemon.db.get_meta("phone_paired_at"))
+                html_doc = render_dashboard_html(
+                    api_token_hint=tok_hint,
+                    lan_setup_url=setup_href,
+                    phone_paired=paired_now,
+                )
                 self._send_text(HTTPStatus.OK, html_doc, "text/html; charset=utf-8")
                 return
 
