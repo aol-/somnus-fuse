@@ -16,8 +16,11 @@ from somnus_fuse.analyzer import (
     analyze_sleep_history,
     circular_diff_minutes,
     circular_stats_minutes,
+    compute_midpoint_drift,
+    compute_sleep_regularity_index,
     render_markdown_report,
 )
+from somnus_fuse.cli import main as cli_main
 from somnus_fuse.android_templates import build_android_endpoints, build_tasker_profile_xml
 from somnus_fuse.aranet4 import (
     compute_microclimate_score,
@@ -433,6 +436,339 @@ class TestSomnusFuse(unittest.TestCase):
             self.assertEqual(night["sleep_start_hhmm"], "00:18")
             self.assertEqual(night["wake_hhmm"], "05:42")
             self.assertAlmostEqual(night["net_sleep_minutes"], 263, delta=5)
+
+    def test_multi_night_sri_midpoint_drift_and_confidence_analytics(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            db = SomnusDB(Path(tmp) / "sri_drift.db")
+            local_tz = datetime.now().astimezone().tzinfo or timezone.utc
+            # 6 consecutive nights with 20-minute nightly delaying drift crossing midnight:
+            # Sleep windows: 23:00-07:00, 23:20-07:20, 23:40-07:40, 00:00-08:00, 00:20-08:20, 00:40-08:40
+            base = datetime(2026, 12, 10, 0, 0, tzinfo=local_tz)
+            for d in range(6):
+                shift_min = d * 20
+                eve_wake = base + timedelta(days=d, hours=19, minutes=0)
+                bed = base + timedelta(days=d, hours=23, minutes=shift_min)
+                wake = bed + timedelta(hours=8)
+                db.insert_event(ts=int(eve_wake.timestamp()), source="pc", kind="pc_wake", detail="keyboard")
+                db.insert_event(ts=int(bed.timestamp()), source="pc", kind="pc_sleep", detail="manual_sleep")
+                db.insert_event(ts=int(wake.timestamp()), source="pc", kind="pc_wake", detail="keyboard")
+                # Add biometric epochs on the first 3 nights to test mixed confidence tiers
+                if d < 3:
+                    eps = [
+                        {
+                            "minute_ts": (int(bed.timestamp()) // 60) * 60 + m * 60,
+                            "motion_mg": 3.0,
+                            "motion_peaks": 0,
+                            "cough_count": 0,
+                            "ambient_lux": 0.2,
+                        }
+                        for m in range(480)
+                    ]
+                    db.upsert_minute_epochs(eps)
+
+            now_ts = int((base + timedelta(days=6, hours=18)).timestamp())
+            analysis = analyze_sleep_history(db, dict(DEFAULT_CONFIG), days=10, now_ts=now_ts)
+            s = analysis["summary"]
+            self.assertEqual(s["completed_nights_count"], 6)
+            # SRI should be high (~94.4 for 20m daily shift across 1440m window)
+            self.assertIsNotNone(s["sleep_regularity_index"])
+            self.assertEqual(s["sri_pairs_count"], 5)
+            self.assertGreater(s["sleep_regularity_index"], 85.0)
+            self.assertEqual(s["sri_grade"], "Optimal")
+
+            # Midpoint drift must detect +20m/night DELAYING cleanly across midnight wraparound
+            drift = s["midpoint_drift"]
+            self.assertEqual(drift["direction"], "DELAYING")
+            self.assertAlmostEqual(drift["slope_min_per_night"], 20.0, delta=1.5)
+            self.assertGreater(drift["recent_vs_prior_min"], 45.0)
+            self.assertEqual(drift["nights_analyzed"], 6)
+
+            # Confidence analytics: 3 high biometric nights + 3 low_pc_only nights
+            ca = s["confidence_analytics"]
+            self.assertEqual(ca["biometric_nights_count"], 3)
+            self.assertEqual(ca["tier_counts"]["high"], 3)
+            self.assertEqual(ca["tier_counts"]["low_pc_only"], 3)
+            self.assertGreater(ca["avg_confidence_score"], 60.0)
+            self.assertEqual(ca["dropout_affected_nights"], 0)
+
+            md = render_markdown_report(analysis)
+            self.assertIn("Sleep Regularity (SRI)", md)
+            self.assertIn("Midpoint Phase Drift", md)
+            self.assertIn("Telemetry Confidence", md)
+
+            # Direct helper check: identical consecutive masks yield SRI == 100.0
+            from datetime import date as _date
+
+            m_same = [1 if 480 <= i < 960 else 0 for i in range(1440)]
+            sri_perfect = compute_sleep_regularity_index([(_date(2026, 12, 1), m_same), (_date(2026, 12, 2), m_same)])
+            self.assertEqual(sri_perfect["sri"], 100.0)
+
+    def test_sensor_dropout_stitching_and_pc_dropout_recovery(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            db = SomnusDB(Path(tmp) / "dropout.db")
+            # Night 1: Biometric sensor drops out mid-night (02:00..02:45) and briefly around 05:35..05:55
+            # before resuming 05:55..07:00 without a morning unlock -> must stay stitched & log dropout telemetry
+            t_eve = int(datetime.fromisoformat("2026-12-20T20:00:00-05:00").timestamp())
+            t_bed = int(datetime.fromisoformat("2026-12-20T23:00:00-05:00").timestamp())
+            t_ping = int(datetime.fromisoformat("2026-12-21T05:36:00-05:00").timestamp())
+            t_wake = int(datetime.fromisoformat("2026-12-21T07:00:00-05:00").timestamp())
+
+            db.insert_event(ts=t_eve, source="pc", kind="pc_wake", detail="keyboard")
+            db.insert_event(ts=t_bed, source="pc", kind="pc_sleep", detail="manual_sleep")
+            # Passive phone ping during temporary biometric dropout after 05:30 (NOT an unlock!)
+            db.insert_event(ts=t_ping, source="phone", kind="phone_ping", detail="heartbeat")
+            db.insert_event(ts=t_wake, source="pc", kind="pc_wake", detail="keyboard")
+
+            eps = []
+            for m in range(480):
+                # Dropout gaps: [180..225) = 45m, and [395..415) = 20m
+                if (180 <= m < 225) or (395 <= m < 415):
+                    continue
+                eps.append(
+                    {
+                        "minute_ts": t_bed + m * 60,
+                        "motion_mg": 3.5,
+                        "motion_peaks": 0,
+                        "cough_count": 0,
+                        "ambient_lux": 0.1,
+                    }
+                )
+            db.upsert_minute_epochs(eps)
+
+            # Night 2: PC daemon crashed/missed pc_sleep (evening pc_wake 21:00 -> morning pc_wake 07:30)
+            # while phone bedside biometrics recorded 23:30..07:00 -> must recover cleanly!
+            t2_eve = int(datetime.fromisoformat("2026-12-21T21:00:00-05:00").timestamp())
+            t2_bed = int(datetime.fromisoformat("2026-12-21T23:30:00-05:00").timestamp())
+            t2_wake = int(datetime.fromisoformat("2026-12-22T07:30:00-05:00").timestamp())
+            db.insert_event(ts=t2_eve, source="pc", kind="pc_wake", detail="keyboard")
+            db.insert_event(ts=t2_wake, source="pc", kind="pc_wake", detail="keyboard")
+            eps2 = [
+                {
+                    "minute_ts": t2_bed + m * 60,
+                    "motion_mg": 2.5,
+                    "motion_peaks": 0,
+                    "cough_count": 0,
+                    "ambient_lux": 0.1,
+                }
+                for m in range(450)
+            ]
+            db.upsert_minute_epochs(eps2)
+
+            t_now = int(datetime.fromisoformat("2026-12-22T18:00:00-05:00").timestamp())
+            analysis = analyze_sleep_history(db, dict(DEFAULT_CONFIG), days=4, now_ts=t_now)
+
+            n1 = [n for n in analysis["nights"] if n["night_date"] == "2026-12-20"][0]
+            self.assertEqual(n1["status"], "complete")
+            self.assertEqual(n1["sleep_start_hhmm"], "23:00")
+            self.assertEqual(n1["wake_hhmm"], "07:00")
+            self.assertEqual(n1["sensor_health"]["dropout_gap_count"], 2)
+            self.assertGreaterEqual(n1["sensor_health"]["dropout_minutes"], 60)
+            self.assertEqual(n1["sensor_health"]["max_dropout_gap_min"], 45)
+            self.assertLess(n1["confidence_score"], 95)
+
+            n2 = [n for n in analysis["nights"] if n["night_date"] == "2026-12-21"][0]
+            self.assertEqual(n2["status"], "complete")
+            self.assertTrue(n2["sensor_health"]["pc_dropout_recovered"])
+            self.assertEqual(n2["sleep_start_hhmm"], "23:30")
+            self.assertEqual(n2["wake_hhmm"], "07:30")
+            self.assertGreaterEqual(n2["net_sleep_minutes"], 460)
+            self.assertGreaterEqual(analysis["summary"]["confidence_analytics"]["pc_dropout_recovered_nights"], 1)
+
+    def test_dst_spring_forward_and_fall_back_window_resilience(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            db = SomnusDB(Path(tmp) / "dst.db")
+            # 2026 US Spring-Forward (2026-03-08 02:00 -> 03:00): 23:00 -> 07:00 local is 7h (420m) elapsed
+            t_eve = int(datetime(2026, 3, 7, 20, 0).astimezone().timestamp())
+            t_bed = int(datetime(2026, 3, 7, 23, 0).astimezone().timestamp())
+            t_wake = int(datetime(2026, 3, 8, 7, 0).astimezone().timestamp())
+            t_now = int(datetime(2026, 3, 8, 18, 0).astimezone().timestamp())
+
+            db.insert_event(ts=t_eve, source="pc", kind="pc_wake", detail="keyboard")
+            db.insert_event(ts=t_bed, source="pc", kind="pc_sleep", detail="manual_sleep")
+            db.insert_event(ts=t_wake, source="pc", kind="pc_wake", detail="keyboard")
+
+            analysis = analyze_sleep_history(db, dict(DEFAULT_CONFIG), days=2, now_ts=t_now)
+            n = [x for x in analysis["nights"] if x["night_date"] == "2026-03-07"][0]
+            self.assertEqual(n["status"], "complete")
+            self.assertEqual(n["sleep_start_hhmm"], "23:00")
+            self.assertEqual(n["wake_hhmm"], "07:00")
+            expected_min = (t_wake - t_bed) // 60
+            self.assertAlmostEqual(n["net_sleep_minutes"], expected_min, delta=2)
+
+    def test_api_and_db_reject_malformed_and_non_finite_inputs(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            db = SomnusDB(Path(tmp) / "val.db")
+            # DB must skip non-finite / malformed epoch, event, and env rows without crashing
+            self.assertFalse(db.insert_event(ts=float("nan"), source="pc", kind="pc_wake", detail="bad"))
+            self.assertEqual(db.insert_events_bulk([{"ts": float("inf"), "source": "pc", "kind": "pc_wake"}]), 0)
+            up_ep = db.upsert_minute_epochs(
+                [
+                    {"minute_ts": float("nan"), "motion_mg": 1.0},
+                    {"minute_ts": 1767000000, "motion_mg": float("nan"), "quiet_db": float("inf"), "cough_count": "bad"},
+                ]
+            )
+            self.assertEqual(up_ep, 1)
+            up_env = db.upsert_env_readings(
+                [
+                    {"minute_ts": 1767000000, "co2_ppm": float("nan"), "temp_c": 20.0, "humidity_pct": 45},
+                    {"ts": 1767000060, "minute_ts": -600, "co2_ppm": 700, "temp_c": 20.0, "humidity_pct": 45},
+                ]
+            )
+            self.assertEqual(up_env, 1)
+            latest_env = db.get_latest_env_reading()
+            self.assertIsNotNone(latest_env)
+            assert latest_env is not None
+            self.assertEqual(latest_env["minute_ts"], 1767000060)
+
+            # Out-of-range temperature in CSV must be filtered out
+            bad_csv = (
+                'Time(dd/mm/yyyy),"Carbon dioxide(ppm)","Temperature(°C)","Relative humidity(%)"\n'
+                '28/12/2026 23:30:00,"720","999.0","44"\n'
+            )
+            self.assertEqual(parse_aranet4_csv(bad_csv), [])
+
+            # Corrupt config.json must sanitize numeric/port/schedule fields safely
+            from somnus_fuse.config import load_config
+
+            bad_cfg_path = Path(tmp) / "bad_config.json"
+            bad_cfg_path.write_text(
+                json.dumps({"port": "badport", "target_sleep_hours": "nan", "target_bedtime": "xx:yy"}),
+                encoding="utf-8",
+            )
+            sanitized = load_config(bad_cfg_path)
+            self.assertEqual(sanitized["port"], 8940)
+            self.assertEqual(sanitized["target_sleep_hours"], 8.0)
+            self.assertEqual(sanitized["target_bedtime"], "00:30")
+
+            cfg = dict(DEFAULT_CONFIG)
+            cfg["api_token"] = "tok_val_test"
+            cfg["pairing_key"] = "PAIR1234"
+            cfg["desktop_notifications"] = False
+            daemon = SomnusDaemon(db, cfg)
+            httpd = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(daemon))
+            port = httpd.server_address[1]
+            t = threading.Thread(target=httpd.serve_forever, daemon=True)
+            t.start()
+            try:
+                # Non-integer ?days=abc & ?hours=xyz must fall back safely (HTTP 200, not 500)
+                with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/v1/report?days=abc", timeout=3) as r:
+                    self.assertEqual(r.status, 200)
+                with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/v1/aranet/history?hours=xyz", timeout=3) as r:
+                    self.assertEqual(r.status, 200)
+
+                # Non-finite target_sleep_hours -> HTTP 400
+                req = urllib.request.Request(
+                    f"http://127.0.0.1:{port}/api/v1/settings",
+                    data=json.dumps({"target_sleep_hours": "nan"}).encode(),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with self.assertRaises(urllib.error.HTTPError) as ctx:
+                    urllib.request.urlopen(req, timeout=3)
+                self.assertEqual(ctx.exception.code, 400)
+                ctx.exception.close()
+
+                # Invalid quality_rating -> HTTP 400
+                req_note = urllib.request.Request(
+                    f"http://127.0.0.1:{port}/api/v1/notes",
+                    data=json.dumps({"night_date": "2026-12-28", "quality_rating": "bad"}).encode(),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with self.assertRaises(urllib.error.HTTPError) as ctx2:
+                    urllib.request.urlopen(req_note, timeout=3)
+                self.assertEqual(ctx2.exception.code, 400)
+                ctx2.exception.close()
+
+                # Invalid calendar date "not-a-date" (len==10) -> HTTP 400
+                req_bad_date = urllib.request.Request(
+                    f"http://127.0.0.1:{port}/api/v1/notes",
+                    data=json.dumps({"night_date": "not-a-date"}).encode(),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with self.assertRaises(urllib.error.HTTPError) as ctx3:
+                    urllib.request.urlopen(req_bad_date, timeout=3)
+                self.assertEqual(ctx3.exception.code, 400)
+                ctx3.exception.close()
+
+                # Invalid HH:MM bedtime -> HTTP 400
+                req_bad_bed = urllib.request.Request(
+                    f"http://127.0.0.1:{port}/api/v1/settings",
+                    data=json.dumps({"target_bedtime": "xx:yy"}).encode(),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with self.assertRaises(urllib.error.HTTPError) as ctx4:
+                    urllib.request.urlopen(req_bad_bed, timeout=3)
+                self.assertEqual(ctx4.exception.code, 400)
+                ctx4.exception.close()
+
+                # Non-dict JSON list on /api/v1/aranet/import -> HTTP 400 (no crash)
+                req_imp_list = urllib.request.Request(
+                    f"http://127.0.0.1:{port}/api/v1/aranet/import",
+                    data=b"[1, 2, 3]",
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with self.assertRaises(urllib.error.HTTPError) as ctx5:
+                    urllib.request.urlopen(req_imp_list, timeout=3)
+                self.assertEqual(ctx5.exception.code, 400)
+                ctx5.exception.close()
+
+                # Corrupt JSON on /api/v1/phone/epochs -> HTTP 400 (never 200 ok)
+                req_corrupt = urllib.request.Request(
+                    f"http://127.0.0.1:{port}/api/v1/phone/epochs",
+                    data=b"{corrupt!",
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with self.assertRaises(urllib.error.HTTPError) as ctx6:
+                    urllib.request.urlopen(req_corrupt, timeout=3)
+                self.assertEqual(ctx6.exception.code, 400)
+                ctx6.exception.close()
+            finally:
+                daemon.stop()
+                httpd.shutdown()
+                httpd.server_close()
+
+    def test_cli_status_json_and_validation_isolated_in_tmp(self) -> None:
+        import contextlib
+        import io
+        import os
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg_dir = Path(tmp) / "cfg"
+            data_dir = Path(tmp) / "data"
+            env_patch = {"SOMNUS_CONFIG_DIR": str(cfg_dir), "SOMNUS_DATA_DIR": str(data_dir)}
+            with patch.dict(os.environ, env_patch, clear=False), patch(
+                "somnus_fuse.cli.probe_pc_live_state",
+                return_value={"ts": 1767000000, "display_asleep": False, "idle_ms": 1000, "media_apps": [], "source": "mock"},
+            ):
+                # Populate 2 nights inside isolated data_dir/somnus.db
+                db = SomnusDB(data_dir / "somnus.db")
+                base = datetime.now().astimezone().replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(days=3)
+                for d in range(3):
+                    db.insert_event(ts=int((base + timedelta(days=d, hours=20)).timestamp()), source="pc", kind="pc_wake", detail="keyboard")
+                    db.insert_event(ts=int((base + timedelta(days=d, hours=23)).timestamp()), source="pc", kind="pc_sleep", detail="manual_sleep")
+                    db.insert_event(ts=int((base + timedelta(days=d + 1, hours=7)).timestamp()), source="pc", kind="pc_wake", detail="keyboard")
+
+                buf = io.StringIO()
+                with contextlib.redirect_stdout(buf):
+                    rc = cli_main(["status", "--json", "--days", "7"])
+                self.assertEqual(rc, 0)
+                st = json.loads(buf.getvalue())
+                self.assertEqual(st["version"], "1.6.0")
+                self.assertIsNotNone(st["sleep_analytics"])
+                self.assertGreaterEqual(st["sleep_analytics"]["completed_nights"], 2)
+                self.assertIsNotNone(st["sleep_analytics"]["sleep_regularity_index"])
+
+                # Invalid --days must return exit code 2 cleanly
+                err_buf = io.StringIO()
+                with contextlib.redirect_stderr(err_buf):
+                    rc_bad = cli_main(["report", "--days", "0", "--no-backfill"])
+                self.assertEqual(rc_bad, 2)
 
 
 if __name__ == "__main__":

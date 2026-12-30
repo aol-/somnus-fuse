@@ -5,6 +5,7 @@ from __future__ import annotations
 import csv
 from datetime import datetime
 import io
+import math
 import re
 import struct
 import time
@@ -65,7 +66,7 @@ def decode_aranet4_manufacturer_data(
         return None
     flags = raw[0]
     # Bit 5 (0x20) indicates Smart Home integrations broadcast active on Aranet4
-    if (flags & 0x20) == 0 and len(raw) < 21:
+    if (flags & 0x20) == 0:
         return None
 
     co2_ppm, temp_raw, press_raw, humidity_pct, battery_pct, status_color, interval_sec, age_sec = (
@@ -323,16 +324,24 @@ def parse_aranet4_csv(csv_text: str, device_name: str = "Aranet4") -> list[dict[
             h_s = re.sub(r"[^0-9.]", "", str(rec.get(hum_col) or ""))
             if not (co2_s and t_s and h_s):
                 continue
-            co2_v = int(round(float(co2_s)))
+            co2_f = float(co2_s)
             t_v = float(t_s)
-            h_v = int(round(float(h_s)))
+            h_f = float(h_s)
+            if not (math.isfinite(co2_f) and math.isfinite(t_v) and math.isfinite(h_f)):
+                continue
+            co2_v = int(round(co2_f))
+            h_v = int(round(h_f))
+            if co2_v <= 0 or co2_v > 15000 or h_v < 0 or h_v > 100:
+                continue
             p_v = 0.0
             if press_col and rec.get(press_col):
                 p_s = re.sub(r"[^0-9.]", "", str(rec.get(press_col) or ""))
                 if p_s:
                     p_v = float(p_s)
+                    if not math.isfinite(p_v) or p_v < 0:
+                        p_v = 0.0
                     # Convert atm / psi / inHg if needed, keep hPa (~850..1100) as-is
-                    if 10.0 <= p_v <= 20.0:  # psi -> hPa
+                    elif 10.0 <= p_v <= 20.0:  # psi -> hPa
                         p_v = round(p_v * 68.9476, 1)
                     elif 25.0 <= p_v <= 35.0:  # inHg -> hPa
                         p_v = round(p_v * 33.8639, 1)
@@ -345,6 +354,8 @@ def parse_aranet4_csv(csv_text: str, device_name: str = "Aranet4") -> list[dict[
         else:
             temp_c = round(t_v, 2)
             temp_f = round(t_v * 9.0 / 5.0 + 32.0, 2)
+        if temp_c < -50.0 or temp_c > 90.0:
+            continue
 
         rows.append(
             {

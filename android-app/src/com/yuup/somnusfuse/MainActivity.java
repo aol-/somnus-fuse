@@ -33,7 +33,7 @@ import java.util.Calendar;
 import java.util.List;
 
 /**
- * Somnus Fuse v1.4.0 Android companion app:
+ * Somnus Fuse v1.6.0 Android companion app:
  * - Night-Only lifecycle by default (0% daytime mic / 0% daytime background service; auto-closes on morning phone unlock)
  * - Built-in Evening Bedtime Schedule (configurable HH:MM reminder notification OR automatic evening app launch)
  * - Embeds live Sleep + Aranet4 Microclimate Observatory WebView
@@ -202,7 +202,7 @@ public final class MainActivity extends Activity {
         row1.addView(statusDot);
 
         statusLabel = new TextView(this);
-        statusLabel.setText("Somnus Fuse v1.4 • Daytime Off");
+        statusLabel.setText("Somnus Fuse v1.6 • Daytime Off");
         statusLabel.setTextColor(Color.parseColor("#E6EEFC"));
         statusLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
         statusLabel.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
@@ -567,7 +567,7 @@ public final class MainActivity extends Activity {
 
     private void showWelcomeScanningScreen(String message) {
         String html = "<html><body style='background:#060b14;color:#e6eefc;font-family:sans-serif;padding:32px;text-align:center;'>"
-            + "<h2 style='color:#38bdf8;margin-top:40px;'>Somnus Fuse v1.4 Night-Only Sensor</h2>"
+            + "<h2 style='color:#38bdf8;margin-top:40px;'>Somnus Fuse v1.6 Night-Only Sensor</h2>"
             + "<p style='color:#8ca4c8;font-size:15px;line-height:1.6;'>" + message + "</p>"
             + "</body></html>";
         webView.loadDataWithBaseURL(null, html, "text/html", "UTF-8", null);

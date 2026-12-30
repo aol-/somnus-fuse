@@ -19,9 +19,10 @@ Desktop-only idle trackers overestimate sleep whenever you put your PC monitors 
   - **Zero-Pairing Passive BLE Collector (`0x0702`):** Automatically decodes 1-minute SAF Tehnika Smart Home BLE advertisements over BlueZ D-Bus (`Transport='le'`, zero PIN pairing, zero GATT connection battery drain, and zero A2DP Bluetooth headphone interference).
   - **1-Click Historical CSV Backfill & JSON Webhook:** Import 10+ days of exported Aranet4 Android/iOS `.csv` logs directly in the web UI (`POST /api/v1/aranet/import` or `somnus-fuse aranet-import <file.csv>`) or push readings via `POST /api/v1/aranet/reading`.
   - **Synchronized Sleep + Air Quality Charts & 6-Paradigm Masterpiece Graph Studio:** Built-in gallery of 6 simplified all-in-one displays (`V1` Comfort Horizon, `V2` Clinical Bathymetric Polysomnogram, `V3` 24h Circadian Chrono-Dial, `V4` Multi-Night Tufte Tapestry, `V5` Zen Breath Wave & Bullets, `V6` Diagnostic Bottleneck Cockpit) dynamically fusing every active sensor stream and collapsing unused tracks, alongside multi-window (`24h / 72h / 7d / 14d`) time-series graphs and a `0–100` Bedroom Microclimate Score.
-- **Circadian Sleep Inference & Habit Diagnostics:**
-  - **16:00 → 16:00 Circadian Windowing & Vector Circular Statistics:** Properly averages midnight-crossing bedtimes (`23:30` + `00:30` → `00:00 ± 30m` via unit-circle vector mean & angular SD).
-  - **Overnight Episode Stitching (`WASO`) vs Micro-Glances:** Separates brief `<90s` lock-screen clock checks from sustained mid-sleep awakenings (`WASO`), stitching fragmented nocturnal blocks into unified overnight episodes while logging secondary afternoon quiet blocks (`45–210m`) as **Daytime Naps**.
+- **Circadian Sleep Inference, Regularity & Dropout Resilience (v1.6.0):**
+  - **DST-Aware 16:00 → 16:00 Circadian Windowing & Vector Circular Statistics:** Resolves local timezone transitions per night (handling 23h spring-forward and 25h fall-back windows cleanly) and averages midnight-crossing bedtimes (`23:30` + `00:30` → `00:00 ± 30m` via unit-circle vector mean & angular SD).
+  - **Multi-Night Sleep Regularity Index (SRI), Midpoint Phase Drift & Confidence Analytics:** Computes the Phillips et al. (2017) 24-hour epoch-by-epoch **Sleep Regularity Index (0–100, overall & 7-day)**, circular-unwrapped **Midpoint Phase Drift** (`min/night` OLS slope, 7d slope, cumulative shift, `DELAYING`/`ADVANCING`/`STABLE` classification), and numeric `0–100` per-night & multi-night **Telemetry Confidence Analytics** tracking sensor tiers, biometric coverage, and dropout gaps.
+  - **Sensor-Dropout & Daemon-Restart Stitching Resilience:** Separates brief `<90s` lock-screen clock checks from sustained mid-sleep awakenings (`WASO`), preserves continuity across temporary mid-night Android biometric dropouts (requiring an explicit morning wakeup event rather than a passive ping or gap before terminating overnight stitching), heals missing `pc_sleep` gaps when bedside biometrics confirm sleep, and flushes Android offline epoch backlogs in deduplicated 120-minute chunks (`SomnusCore.java` v1.6.0).
   - **Habit Attribution Metrics:** Measures **In-Bed Phone Scroll After PC Off** (`+Xm`), **Morning Phone Linger Before Desk**, **Social Jetlag** (weekend vs weeknight sleep midpoint shift), **Rolling 7d & 14d Sleep Debt**, **0–100 Sleep Habit Score** (Duration + Consistency + Continuity + Screen Hygiene), and exports portable **Markdown / JSON / Print-PDF reports**.
 
 ## Quick Start
@@ -37,7 +38,7 @@ cd somnus-fuse
 ### CLI Commands
 
 ```bash
-somnus-fuse status                      # Show live PC state, Android link, Aranet4 BLE & event counts
+somnus-fuse status [--json] [--days 14] # Show live PC state, Android link, Aranet4 BLE, event counts & SRI/drift snapshot
 somnus-fuse aranet-scan                 # Immediate passive BLE scan for nearby Aranet4 (0x0702)
 somnus-fuse aranet-import history.csv   # Backfill exported Aranet4 app CSV history into SQLite
 somnus-fuse backfill --days 45          # Backfill historical systemd idle-watcher logs

@@ -78,20 +78,74 @@ def epoch_to_minute_of_day(ts: int) -> float:
     return dt.hour * 60.0 + dt.minute + dt.second / 60.0
 
 
+def _local_window_bounds(nd: date, boundary_hour: int) -> tuple[int, int]:
+    """Compute DST-aware local epoch bounds [nd boundary_hour:00, nd+1 boundary_hour:00)."""
+    start_dt = datetime.combine(nd, dtime(boundary_hour, 0)).astimezone()
+    end_dt = datetime.combine(nd + timedelta(days=1), dtime(boundary_hour, 0)).astimezone()
+    return int(start_dt.timestamp()), int(end_dt.timestamp())
+
+
+def _slot_for_local_wall(w_start: int, n_slots: int, target_date: date, hour: int, minute: int = 0) -> int:
+    """Resolve a local wall-clock timestamp to a clamped slot offset inside [w_start, w_start + n_slots*60)."""
+    wall_ts = int(datetime.combine(target_date, dtime(hour, minute)).astimezone().timestamp())
+    return max(0, min(n_slots, (wall_ts - w_start) // 60))
+
+
+def _find_first_sustained_biometric_sleep_ts(
+    start_ts: int,
+    end_ts: int,
+    epoch_map: dict[int, dict[str, Any]] | None,
+    min_run_min: int = 10,
+) -> int | None:
+    """Locate the first sustained bedside screen-off biometric run inside (start_ts, end_ts)."""
+    if not epoch_map or end_ts <= start_ts:
+        return None
+    m_start = ((start_ts + 59) // 60) * 60
+    m_end = (end_ts // 60) * 60
+    run_first: int | None = None
+    run_count = 0
+    gap = 0
+    for mts in range(m_start, m_end, 60):
+        ep = epoch_map.get(mts)
+        if ep is not None and int(ep.get("screen_on") or 0) == 0:
+            if run_first is None:
+                run_first = mts
+            run_count += 1
+            gap = 0
+            if run_count >= min_run_min:
+                return run_first
+        elif run_first is not None:
+            gap += 1
+            if gap > 2:
+                run_first = None
+                run_count = 0
+                gap = 0
+    return None
+
+
 def _project_window_timeline(
     win_start: int,
     win_end: int,
     events: list[dict[str, Any]],
     prior_pc: dict[str, Any] | None,
     prior_phone: dict[str, Any] | None,
+    epoch_map: dict[int, dict[str, Any]] | None = None,
+    diagnostics: dict[str, Any] | None = None,
 ) -> tuple[list[int], list[str]]:
     """Project PC and Phone discrete events onto 1-minute slots across [win_start, win_end)."""
     n_slots = max(1, (win_end - win_start) // 60)
     slots = [0] * n_slots
     media_labels = [""] * n_slots
+    pc_dropout_recovered = False
 
-    pc_events = [e for e in events if e["source"] == "pc"]
-    phone_events = [e for e in events if e["source"] == "phone" and e["kind"] != "phone_pair_test"]
+    pc_events = sorted(
+        (e for e in events if e["source"] == "pc"),
+        key=lambda e: (int(e["ts"]), int(e.get("id") or 0)),
+    )
+    phone_events = sorted(
+        (e for e in events if e["source"] == "phone" and e["kind"] != "phone_pair_test"),
+        key=lambda e: (int(e["ts"]), int(e.get("id") or 0)),
+    )
 
     # --- 1. Project PC intervals ---
     raw_pc_seq: list[dict[str, Any]] = []
@@ -126,20 +180,39 @@ def _project_window_timeline(
         kind = ev["kind"]
         if kind in ("pc_sleep", "pc_shutdown"):
             continue
-        seg_start = max(win_start, int(ev["ts"]))
+        ev_ts = int(ev["ts"])
+        if kind == "pc_boot" and idx + 1 < len(pc_seq):
+            nxt_imm = pc_seq[idx + 1]
+            if nxt_imm["kind"] == "pc_sleep" and (int(nxt_imm["ts"]) - ev_ts) <= 15:
+                continue
+        seg_start = max(win_start, ev_ts)
         next_ts = win_end
         if idx + 1 < len(pc_seq):
             nxt = pc_seq[idx + 1]
             nxt_ts = int(nxt["ts"])
-            # If the next logged event is a physical display wake >20m after a periodic heartbeat,
+            # If the next logged event is a physical display wake/boot >20m after a periodic heartbeat,
             # the displays must have slept shortly after the heartbeat rather than staying awake for hours.
-            if kind in ("pc_active", "pc_media") and nxt["kind"] in ("pc_wake", "pc_boot") and (nxt_ts - int(ev["ts"])) > 1200:
-                next_ts = min(win_end, int(ev["ts"]) + 600)
+            if kind in ("pc_active", "pc_media") and nxt["kind"] in ("pc_wake", "pc_boot") and (nxt_ts - ev_ts) > 1200:
+                next_ts = min(win_end, ev_ts + 600)
+                pc_dropout_recovered = True
+            elif kind in ("pc_wake", "pc_boot") and nxt["kind"] in ("pc_wake", "pc_boot") and (nxt_ts - ev_ts) > 1800:
+                # Two consecutive wake/boot events with no intervening pc_sleep indicates missed sleep / daemon dropout.
+                bio_start = _find_first_sustained_biometric_sleep_ts(ev_ts + 60, min(win_end, nxt_ts), epoch_map)
+                if bio_start is not None:
+                    next_ts = min(win_end, bio_start)
+                else:
+                    next_ts = min(win_end, ev_ts + 45 * 60)
+                pc_dropout_recovered = True
             else:
                 next_ts = min(win_end, nxt_ts)
         else:
-            # Cap open-ended wake interval without subsequent sleep/heartbeat at 4 hours
-            next_ts = min(win_end, int(ev["ts"]) + 4 * 3600)
+            # Cap open-ended wake interval without subsequent sleep/heartbeat at 4 hours,
+            # or earlier if verified bedside phone biometrics clearly began sleeping.
+            next_ts = min(win_end, ev_ts + 4 * 3600)
+            bio_start = _find_first_sustained_biometric_sleep_ts(ev_ts + 60, next_ts, epoch_map)
+            if bio_start is not None and bio_start < next_ts:
+                next_ts = bio_start
+                pc_dropout_recovered = True
         if next_ts <= seg_start:
             continue
         flag = PC_MEDIA if kind == "pc_media" else PC_INPUT
@@ -206,6 +279,9 @@ def _project_window_timeline(
                 for m in range(s_i, e_i):
                     slots[m] |= PHONE_EXPLICIT_SLEEP
         i += 1
+
+    if diagnostics is not None:
+        diagnostics["pc_dropout_recovered"] = pc_dropout_recovered
 
     return slots, media_labels
 
@@ -331,8 +407,9 @@ def _summarize_night_environment(
             b["humidity_pct"] = None
 
     if not co2_vals:
-        return {"has_env": False, "samples": 0}
+        return {"has_env": False, "samples": 0, "env_coverage_pct": 0.0}
 
+    env_coverage_pct = round(100.0 * len(co2_vals) / max(1, e_slot - s_slot), 1)
     co2_mean = round(statistics.mean(co2_vals))
     co2_peak = max(co2_vals)
     tf_mean = round(statistics.mean(tf_vals), 1)
@@ -367,6 +444,7 @@ def _summarize_night_environment(
     return {
         "has_env": True,
         "samples": len(co2_vals),
+        "env_coverage_pct": env_coverage_pct,
         "microclimate_score": mc_score,
         "co2_mean_ppm": co2_mean,
         "co2_min_ppm": min(co2_vals),
@@ -528,6 +606,34 @@ def _classify_night_granular(
     coverage_pct = round(100.0 * covered_slots / win_len, 1)
     has_biometrics = covered_slots >= 5
 
+    # Detect biometric sensor-dropout gaps (missing 1m epochs during non-active quiet sleep slots)
+    dropout_minutes = 0
+    dropout_gaps: list[dict[str, Any]] = []
+    if has_biometrics:
+        gap_s: int | None = None
+        for m in range(s_slot, e_slot + 1):
+            is_missing_quiet = (
+                m < e_slot
+                and slot_ep[m] is None
+                and (slots[m] & active_mask) == 0
+            )
+            if is_missing_quiet:
+                dropout_minutes += 1
+                if gap_s is None:
+                    gap_s = m
+            elif gap_s is not None:
+                gap_len = m - gap_s
+                if gap_len >= 3:
+                    dropout_gaps.append(
+                        {
+                            "start_hhmm": minutes_to_hhmm(epoch_to_minute_of_day(w_start + gap_s * 60)),
+                            "end_hhmm": minutes_to_hhmm(epoch_to_minute_of_day(w_start + m * 60)),
+                            "duration_min": gap_len,
+                        }
+                    )
+                gap_s = None
+    max_dropout_gap_min = max((g["duration_min"] for g in dropout_gaps), default=0)
+
     stage_counts = {
         "deep_stillness": 0,
         "light_sleep": 0,
@@ -636,6 +742,10 @@ def _classify_night_granular(
     return {
         "has_biometrics": has_biometrics,
         "epoch_coverage_pct": coverage_pct,
+        "dropout_minutes": dropout_minutes,
+        "dropout_gap_count": len(dropout_gaps),
+        "max_dropout_gap_min": max_dropout_gap_min,
+        "dropout_gaps": dropout_gaps,
         "has_symptom_override": has_symptom_override,
         "stage_minutes": stage_counts,
         "biometric_disrupted_minutes": disrupted_min,
@@ -652,6 +762,178 @@ def _classify_night_granular(
     }
 
 
+def compute_sleep_regularity_index(
+    night_masks: list[tuple[date, list[int]]],
+) -> dict[str, Any]:
+    """Compute Phillips et al. (2017) Sleep Regularity Index (0..100) over consecutive 24h circadian windows."""
+    if len(night_masks) < 2:
+        return {
+            "sri": None,
+            "sri_7d": None,
+            "pairs_count": 0,
+            "pairs_7d_count": 0,
+            "grade": "Insufficient Data",
+        }
+    ordered = sorted(night_masks, key=lambda item: item[0])
+    pair_scores: list[tuple[date, float]] = []
+    for idx in range(len(ordered) - 1):
+        d0, m0 = ordered[idx]
+        d1, m1 = ordered[idx + 1]
+        if (d1 - d0).days != 1:
+            continue
+        if len(m0) != 1440 or len(m1) != 1440:
+            continue
+        matches = sum(1 for a, b in zip(m0, m1) if a == b)
+        p_match = matches / 1440.0
+        sri_pair = max(0.0, min(100.0, 200.0 * (p_match - 0.5)))
+        pair_scores.append((d1, sri_pair))
+
+    if not pair_scores:
+        return {
+            "sri": None,
+            "sri_7d": None,
+            "pairs_count": 0,
+            "pairs_7d_count": 0,
+            "grade": "Insufficient Data",
+        }
+
+    sri_all = round(statistics.mean(sc for _, sc in pair_scores), 1)
+    latest_d = ordered[-1][0]
+    recent_pairs = [sc for d, sc in pair_scores if (latest_d - d).days < 7]
+    sri_7d = round(statistics.mean(recent_pairs), 1) if recent_pairs else None
+
+    if sri_all >= 85.0:
+        grade = "Optimal"
+    elif sri_all >= 75.0:
+        grade = "Strong"
+    elif sri_all >= 60.0:
+        grade = "Moderate"
+    else:
+        grade = "Irregular"
+
+    return {
+        "sri": sri_all,
+        "sri_7d": sri_7d,
+        "pairs_count": len(pair_scores),
+        "pairs_7d_count": len(recent_pairs),
+        "grade": grade,
+    }
+
+
+def _ols_slope(xs: list[float], ys: list[float]) -> float | None:
+    if len(xs) < 2 or len(xs) != len(ys):
+        return None
+    mx = statistics.mean(xs)
+    my = statistics.mean(ys)
+    denom = sum((x - mx) ** 2 for x in xs)
+    if denom <= 1e-9:
+        return None
+    numer = sum((x - mx) * (y - my) for x, y in zip(xs, ys))
+    return numer / denom
+
+
+def compute_midpoint_drift(complete_nights: list[dict[str, Any]]) -> dict[str, Any]:
+    """Compute circular-unwrapped chronological circadian midpoint drift (min/night) and phase direction."""
+    pts: list[tuple[date, float]] = []
+    for n in complete_nights:
+        mid = n.get("midpoint_mod")
+        nd_str = n.get("night_date")
+        if mid is None or not nd_str:
+            continue
+        try:
+            nd = date.fromisoformat(str(nd_str))
+        except ValueError:
+            continue
+        pts.append((nd, float(mid)))
+    pts.sort(key=lambda item: item[0])
+
+    if len(pts) < 3:
+        return {
+            "slope_min_per_night": None,
+            "slope_7d_min_per_night": None,
+            "total_shift_min": None,
+            "recent_vs_prior_min": None,
+            "direction": "INSUFFICIENT_DATA",
+            "nights_analyzed": len(pts),
+        }
+
+    d0 = pts[0][0]
+    xs = [float((d - d0).days) for d, _ in pts]
+    unwrapped: list[float] = [0.0]
+    for idx in range(1, len(pts)):
+        step = circular_diff_minutes(pts[idx][1], pts[idx - 1][1])
+        unwrapped.append(unwrapped[-1] + step)
+
+    slope_all = _ols_slope(xs, unwrapped)
+    span_days = max(0.0, xs[-1] - xs[0])
+    total_shift = round(slope_all * span_days, 1) if slope_all is not None else None
+    slope_all_r = round(slope_all, 1) if slope_all is not None else None
+
+    recent_7_pts = list(zip(xs, unwrapped))[-7:]
+    slope_7d: float | None = None
+    if len(recent_7_pts) >= 3:
+        s7 = _ols_slope([p[0] for p in recent_7_pts], [p[1] for p in recent_7_pts])
+        slope_7d = round(s7, 1) if s7 is not None else None
+
+    recent_vs_prior: float | None = None
+    if len(pts) >= 4:
+        split_k = min(7, len(pts) // 2)
+        prior_mids = [m for _, m in pts[:-split_k]]
+        recent_mids = [m for _, m in pts[-split_k:]]
+        m_prior, _ = circular_stats_minutes(prior_mids)
+        m_recent, _ = circular_stats_minutes(recent_mids)
+        if m_prior is not None and m_recent is not None:
+            recent_vs_prior = round(circular_diff_minutes(m_recent, m_prior), 1)
+
+    if (slope_all_r is not None and slope_all_r >= 5.0) or (recent_vs_prior is not None and recent_vs_prior >= 20.0):
+        direction = "DELAYING"
+    elif (slope_all_r is not None and slope_all_r <= -5.0) or (recent_vs_prior is not None and recent_vs_prior <= -20.0):
+        direction = "ADVANCING"
+    else:
+        direction = "STABLE"
+
+    return {
+        "slope_min_per_night": slope_all_r,
+        "slope_7d_min_per_night": slope_7d,
+        "total_shift_min": total_shift,
+        "recent_vs_prior_min": recent_vs_prior,
+        "direction": direction,
+        "nights_analyzed": len(pts),
+    }
+
+
+def _compute_confidence_score(
+    *,
+    sensor_tier: str,
+    has_pc_data: bool,
+    has_env: bool,
+    epoch_coverage_pct: float,
+    dropout_minutes: int,
+    dropout_gap_count: int,
+    pc_dropout_recovered: bool,
+) -> int:
+    """Compute numeric 0..100 night telemetry confidence score accounting for fusion tier and sensor dropouts."""
+    if sensor_tier == "biometric_acoustic_actigraphy":
+        base = 70.0 + 0.25 * max(0.0, min(100.0, epoch_coverage_pct))
+        if has_pc_data:
+            base += 3.0
+        if has_env:
+            base += 2.0
+        dropout_pen = min(25.0, dropout_gap_count * 3.0 + dropout_minutes * 0.15)
+        if pc_dropout_recovered:
+            dropout_pen += 4.0
+        return max(40, min(100, int(round(base - dropout_pen))))
+    if sensor_tier == "symptom_override":
+        return 75
+    if sensor_tier == "screen_fusion":
+        base = 70.0 + (5.0 if has_env else 0.0) - (10.0 if pc_dropout_recovered else 0.0)
+        return max(35, min(85, int(round(base))))
+    if sensor_tier == "pc_only_unverified":
+        base = 42.0 + (5.0 if has_env else 0.0) - (12.0 if pc_dropout_recovered else 0.0)
+        return max(20, min(60, int(round(base))))
+    return 0
+
+
 def analyze_sleep_history(
     db: SomnusDB,
     cfg: dict[str, Any],
@@ -661,9 +943,8 @@ def analyze_sleep_history(
     """Analyze circadian windows across the last `days` nights and build full habit telemetry."""
     now_epoch = int(now_ts if now_ts is not None else datetime.now().timestamp())
     now_dt = datetime.fromtimestamp(now_epoch).astimezone()
-    tz = now_dt.tzinfo
 
-    boundary_hour = int(cfg.get("day_boundary_hour", 16))
+    boundary_hour = max(0, min(23, int(cfg.get("day_boundary_hour", 16))))
     min_sleep_min = int(cfg.get("min_sleep_gap_minutes", 180))
     max_untracked_min = int(float(cfg.get("max_untracked_gap_hours", 14.5)) * 60)
     target_sleep_min = float(cfg.get("target_sleep_hours", 8.0)) * 60.0
@@ -674,8 +955,7 @@ def analyze_sleep_history(
     anchor_today = now_dt.date() if now_dt.hour >= boundary_hour else (now_dt.date() - timedelta(days=1))
     start_date = anchor_today - timedelta(days=max(1, days - 1))
 
-    first_win_dt = datetime.combine(start_date, dtime(boundary_hour, 0), tzinfo=tz)
-    first_win_ts = int(first_win_dt.timestamp())
+    first_win_ts, _ = _local_window_bounds(start_date, boundary_hour)
 
     all_events = db.query_events(start_ts=first_win_ts, end_ts=now_epoch + 60)
     if not all_events:
@@ -692,14 +972,12 @@ def analyze_sleep_history(
     env_map = {int(r["minute_ts"]): r for r in env_rows_all}
 
     nights: list[dict[str, Any]] = []
+    night_sleep_masks: list[tuple[date, list[int]]] = []
 
     for offset in range(days):
         nd = start_date + timedelta(days=offset)
         nd_str = nd.isoformat()
-        w_start_dt = datetime.combine(nd, dtime(boundary_hour, 0), tzinfo=tz)
-        w_end_dt = w_start_dt + timedelta(days=1)
-        w_start = int(w_start_dt.timestamp())
-        w_end = int(w_end_dt.timestamp())
+        w_start, w_end = _local_window_bounds(nd, boundary_hour)
 
         if w_end <= earliest_event_ts:
             continue
@@ -713,7 +991,11 @@ def analyze_sleep_history(
         prior_pc = db.get_last_event_before(w_start, source="pc") or prior_pc_seed
         prior_phone = db.get_last_event_before(w_start, source="phone") or prior_phone_seed
 
-        slots, media_labels = _project_window_timeline(w_start, eff_end, win_events, prior_pc, prior_phone)
+        tl_diag: dict[str, Any] = {}
+        slots, media_labels = _project_window_timeline(
+            w_start, eff_end, win_events, prior_pc, prior_phone, epoch_map=epoch_map, diagnostics=tl_diag
+        )
+        pc_dropout_recovered = bool(tl_diag.get("pc_dropout_recovered", False))
         n_slots = len(slots)
 
         has_phone_data = any(e["source"] == "phone" and e["kind"] != "phone_pair_test" for e in win_events)
@@ -760,32 +1042,46 @@ def analyze_sleep_history(
         if run_s is not None:
             quiet_runs.append((run_s, n_slots))
 
-        # Merge micro-interruptions <= 2 min, EXCEPT when a morning phone unlock (>= 05:30)
-        # terminated Night-Only bedside biometric epoch sampling!
-        morning_bio_end_slot = max(0, (24 - boundary_hour) * 60 + 330)  # 05:30
+        # DST-aware local wall-clock anchor slots
+        next_nd = nd + timedelta(days=1)
+        morning_bio_end_slot = _slot_for_local_wall(w_start, n_slots, next_nd, 5, 30)
+        nocturnal_start_slot = _slot_for_local_wall(w_start, n_slots, nd, 20, 0) if boundary_hour <= 20 else 0
+        nocturnal_end_slot = _slot_for_local_wall(w_start, n_slots, next_nd, 12, 30)
+        deep_night_start = _slot_for_local_wall(w_start, n_slots, next_nd, 0, 30)
+        deep_night_end = _slot_for_local_wall(w_start, n_slots, next_nd, 6, 30)
+        morning_cutoff_slot = _slot_for_local_wall(w_start, n_slots, next_nd, 6, 0)
+        late_night_slot = _slot_for_local_wall(w_start, n_slots, nd, 22, 30) if boundary_hour <= 22 else 0
+        midnight_slot = _slot_for_local_wall(w_start, n_slots, next_nd, 0, 0)
+
+        wake_event_kinds = {"phone_unlock", "phone_alarm", "phone_sleep_end", "pc_wake"}
+
+        def _has_wakeup_event_in_gap(g_start_slot: int, g_end_slot: int) -> bool:
+            t0 = w_start + g_start_slot * 60 - 60
+            t1 = w_start + g_end_slot * 60 + 60
+            return any(e["kind"] in wake_event_kinds and t0 <= int(e["ts"]) <= t1 for e in win_events)
+
+        # Merge micro-interruptions <= 2 min, EXCEPT when a genuine morning unlock/wake (>= 05:30)
+        # terminated Night-Only bedside biometric epoch sampling without biometrics resuming later.
         merged_runs: list[tuple[int, int]] = []
         for rs, re_m in quiet_runs:
             if merged_runs and (rs - merged_runs[-1][1]) <= 2:
                 prev_rs, prev_re = merged_runs[-1]
                 prev_end_had_bio = any((w_start + k * 60) in epoch_map for k in range(max(prev_rs, prev_re - 10), prev_re))
-                next_start_has_bio = any((w_start + k * 60) in epoch_map for k in range(rs, min(re_m, rs + 10)))
-                morning_sensor_stopped = prev_end_had_bio and (not next_start_has_bio) and prev_re >= morning_bio_end_slot
+                next_has_any_bio = any((w_start + k * 60) in epoch_map for k in range(rs, re_m))
+                morning_sensor_stopped = (
+                    prev_end_had_bio
+                    and (not next_has_any_bio)
+                    and prev_re >= morning_bio_end_slot
+                    and _has_wakeup_event_in_gap(prev_re, rs)
+                )
                 if not morning_sensor_stopped:
                     merged_runs[-1] = (prev_rs, re_m)
                     continue
             merged_runs.append((rs, re_m))
 
-        # Filter candidate nocturnal blocks overlapping [20:00 .. 12:30] -> slot offsets [240 .. 1230]
-        nocturnal_start_slot = max(0, (20 - boundary_hour) * 60)  # 240 for 16:00 boundary
-        nocturnal_end_slot = min(1440, nocturnal_start_slot + 990)  # 1230 (12:30 next day)
-        deep_night_start = max(0, (24 - boundary_hour) * 60 + 30)  # 00:30 (510)
-        deep_night_end = min(1440, (24 - boundary_hour) * 60 + 390)  # 06:30 (870)
-        morning_cutoff_slot = min(1440, (24 - boundary_hour) * 60 + 360)  # 06:00 (840)
-
         def _range_has_biometrics(s0: int, s1: int) -> bool:
             return sum(1 for k in range(s0, s1) if (w_start + k * 60) in epoch_map) >= 5
 
-        late_night_slot = max(0, (22 - boundary_hour) * 60 + 30)  # 22:30
         core_blocks: list[tuple[int, int]] = []
         for rs, re_m in merged_runs:
             dur = re_m - rs
@@ -796,19 +1092,26 @@ def analyze_sleep_history(
 
         # Stitch adjacent overnight sleep blocks separated by mid-sleep WASO <= 75 min,
         # without stitching post-wake morning away-from-desk errands once >=6h sleep has completed past 06:00
-        # or once Night-Only bedside phone biometrics already shut off on morning wakeup (>= 05:30).
+        # or once Night-Only bedside phone biometrics permanently shut off on a morning wakeup (>= 05:30).
+        # Temporary mid-night biometric dropouts (where biometrics resume in a later block or no wakeup occurred)
+        # remain cleanly stitched.
         episodes: list[dict[str, Any]] = []
-        for bs, be in core_blocks:
+        for blk_idx, (bs, be) in enumerate(core_blocks):
             if episodes:
                 prev = episodes[-1]
                 gap = bs - prev["end_slot"]
                 accum_net = (prev["end_slot"] - prev["start_slot"]) - prev["waso_min"]
                 prev_had_bio = _range_has_biometrics(prev["start_slot"], prev["end_slot"])
                 next_has_bio = _range_has_biometrics(bs, be)
+                later_block_has_bio = any(
+                    _range_has_biometrics(lbs, lbe) for lbs, lbe in core_blocks[blk_idx + 1 :]
+                )
                 biometric_morning_shutoff = (
                     prev_had_bio
-                    and not next_has_bio
-                    and prev["end_slot"] >= (morning_cutoff_slot - 30)
+                    and (not next_has_bio)
+                    and (not later_block_has_bio)
+                    and prev["end_slot"] >= morning_bio_end_slot
+                    and _has_wakeup_event_in_gap(prev["end_slot"], bs)
                 )
                 already_woke_for_day = (
                     (prev["end_slot"] >= morning_cutoff_slot and accum_net >= 360 and gap >= 12)
@@ -877,7 +1180,17 @@ def analyze_sleep_history(
                     "is_weekend": nd.weekday() in (4, 5),  # Fri night & Sat night
                     "status": "in_progress" if in_progress else "no_sleep_detected",
                     "confidence": "pending" if in_progress else "low",
+                    "confidence_score": 0,
                     "sensor_tier": "pending",
+                    "sensor_health": {
+                        "confidence_score": 0,
+                        "epoch_coverage_pct": 0.0,
+                        "dropout_minutes": 0,
+                        "dropout_gap_count": 0,
+                        "max_dropout_gap_min": 0,
+                        "env_coverage_pct": 0.0,
+                        "pc_dropout_recovered": pc_dropout_recovered,
+                    },
                     "sources_used": (["pc"] if has_pc_data else []) + (["phone"] if has_phone_data else []),
                     "sleep_start_ts": None,
                     "wake_ts": None,
@@ -887,6 +1200,7 @@ def analyze_sleep_history(
                     "wake_mod": None,
                     "midpoint_mod": None,
                     "midpoint_hhmm": "--:--",
+                    "midpoint_deviation_min": None,
                     "window_minutes": None,
                     "net_sleep_minutes": None,
                     "sleep_efficiency_pct": None,
@@ -1052,7 +1366,6 @@ def analyze_sleep_history(
         glances = sum(1 for m in range(s_slot, e_slot) if (slots[m] & PHONE_GLANCE) and not (slots[m] & active_mask))
 
         # Late-night screen minutes between 00:00 and sleep_start (if sleep_start > midnight)
-        midnight_slot = (24 - boundary_hour) * 60  # 480 for 16:00 boundary
         late_screen_min = 0
         if s_slot > midnight_slot:
             late_screen_min = sum(
@@ -1072,6 +1385,34 @@ def analyze_sleep_history(
             sensor_tier = "pc_only_unverified"
             confidence = "low_pc_only"
 
+        conf_score = _compute_confidence_score(
+            sensor_tier=sensor_tier,
+            has_pc_data=has_pc_data,
+            has_env=bool(night_env.get("has_env")),
+            epoch_coverage_pct=float(gran.get("epoch_coverage_pct", 0.0)),
+            dropout_minutes=int(gran.get("dropout_minutes", 0)),
+            dropout_gap_count=int(gran.get("dropout_gap_count", 0)),
+            pc_dropout_recovered=pc_dropout_recovered,
+        )
+        sensor_health = {
+            "confidence_score": conf_score,
+            "epoch_coverage_pct": float(gran.get("epoch_coverage_pct", 0.0)),
+            "dropout_minutes": int(gran.get("dropout_minutes", 0)),
+            "dropout_gap_count": int(gran.get("dropout_gap_count", 0)),
+            "max_dropout_gap_min": int(gran.get("max_dropout_gap_min", 0)),
+            "env_coverage_pct": float(night_env.get("env_coverage_pct", 0.0)),
+            "pc_dropout_recovered": pc_dropout_recovered,
+        }
+
+        if status == "complete":
+            mask_1440 = [0] * 1440
+            for m in range(s_slot, e_slot):
+                if raw_stage_by_slot[m] not in ("awake_device", "awake_cough"):
+                    mod_m = int(round(epoch_to_minute_of_day(w_start + m * 60))) % 1440
+                    circ_idx = (mod_m - boundary_hour * 60) % 1440
+                    mask_1440[circ_idx] = 1
+            night_sleep_masks.append((nd, mask_1440))
+
         sources_list = (["pc"] if has_pc_data else []) + (["phone"] if has_phone_data else [])
         if gran["has_biometrics"]:
             sources_list.append("actigraphy+cough")
@@ -1085,7 +1426,9 @@ def analyze_sleep_history(
                 "is_weekend": nd.weekday() in (4, 5),
                 "status": status,
                 "confidence": confidence,
+                "confidence_score": conf_score,
                 "sensor_tier": sensor_tier,
+                "sensor_health": sensor_health,
                 "sources_used": sources_list,
                 "sleep_start_ts": sleep_start_ts,
                 "wake_ts": wake_ts,
@@ -1095,6 +1438,7 @@ def analyze_sleep_history(
                 "wake_mod": round(wake_mod, 1),
                 "midpoint_mod": round(mid_mod, 1),
                 "midpoint_hhmm": minutes_to_hhmm(mid_mod),
+                "midpoint_deviation_min": None,
                 "window_minutes": window_min,
                 "net_sleep_minutes": net_sleep_min,
                 "sleep_efficiency_pct": efficiency_pct,
@@ -1122,7 +1466,9 @@ def analyze_sleep_history(
     mean_mid_mod, sd_mid_mod = circular_stats_minutes(midpoints)
 
     for n in complete_nights:
-        mid_dev = abs(circular_diff_minutes(float(n["midpoint_mod"]), mean_mid_mod)) if mean_mid_mod is not None else 0.0
+        signed_mid_dev = circular_diff_minutes(float(n["midpoint_mod"]), mean_mid_mod) if mean_mid_mod is not None else 0.0
+        n["midpoint_deviation_min"] = round(signed_mid_dev, 1)
+        mid_dev = abs(signed_mid_dev)
         n["score"] = _compute_sleep_score(
             net_sleep_min=int(n["net_sleep_minutes"]),
             target_sleep_min=target_sleep_min,
@@ -1134,7 +1480,10 @@ def analyze_sleep_history(
             midpoint_deviation_min=mid_dev,
         )
 
-    summary = _build_summary_metrics(complete_nights, nights, target_sleep_min, target_bed_mod, target_wake_mod)
+    sri_metrics = compute_sleep_regularity_index(night_sleep_masks)
+    summary = _build_summary_metrics(
+        complete_nights, nights, target_sleep_min, target_bed_mod, target_wake_mod, sri_metrics=sri_metrics
+    )
     env_overview = _build_environment_overview(db, now_epoch, complete_nights)
     insights = _generate_habit_insights(summary, complete_nights, nights, db, env_overview)
 
@@ -1180,6 +1529,31 @@ def _empty_analysis(cfg: dict[str, Any], now_epoch: int) -> dict[str, Any]:
             "avg_score": None,
             "avg_score_7d": None,
             "consistency_index": None,
+            "sleep_regularity_index": None,
+            "sleep_regularity_index_7d": None,
+            "sri_pairs_count": 0,
+            "sri_grade": "Insufficient Data",
+            "midpoint_drift_min_per_night": None,
+            "midpoint_drift_direction": "INSUFFICIENT_DATA",
+            "midpoint_drift": {
+                "slope_min_per_night": None,
+                "slope_7d_min_per_night": None,
+                "total_shift_min": None,
+                "recent_vs_prior_min": None,
+                "direction": "INSUFFICIENT_DATA",
+                "nights_analyzed": 0,
+            },
+            "confidence_analytics": {
+                "avg_confidence_score": None,
+                "avg_confidence_score_7d": None,
+                "tier_counts": {"high": 0, "manual_override": 0, "medium": 0, "low_pc_only": 0},
+                "biometric_nights_count": 0,
+                "avg_biometric_coverage_pct": None,
+                "total_dropout_minutes": 0,
+                "dropout_affected_nights": 0,
+                "pc_dropout_recovered_nights": 0,
+                "env_fused_nights": 0,
+            },
             "late_media_nights_pct": 0,
             "post_midnight_bed_pct": 0,
             "avg_post_pc_phone_minutes": 0,
@@ -1198,6 +1572,7 @@ def _build_summary_metrics(
     target_sleep_min: float,
     target_bed_mod: float,
     target_wake_mod: float,
+    sri_metrics: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     if not complete:
         return _empty_analysis({}, int(datetime.now().timestamp()))["summary"]
@@ -1237,6 +1612,54 @@ def _build_summary_metrics(
 
     # Consistency index (0..100 from midpoint circular SD; 0m SD = 100, >=150m SD = 25)
     consistency_idx = round(max(15.0, min(100.0, 100.0 - (sd_mid or 0.0) * 0.45)))
+
+    sri_info = sri_metrics or {
+        "sri": None,
+        "sri_7d": None,
+        "pairs_count": 0,
+        "pairs_7d_count": 0,
+        "grade": "Insufficient Data",
+    }
+    drift_info = compute_midpoint_drift(complete)
+
+    # Multi-night telemetry confidence & sensor-dropout analytics
+    conf_scores = [int(n.get("confidence_score") or 0) for n in complete]
+    conf_scores_7 = [int(n.get("confidence_score") or 0) for n in recent_7]
+    tier_counts = {"high": 0, "manual_override": 0, "medium": 0, "low_pc_only": 0}
+    bio_covs: list[float] = []
+    total_dropout_min = 0
+    dropout_affected = 0
+    pc_dropout_recovered_cnt = 0
+    env_fused_cnt = 0
+    for n in complete:
+        c_key = str(n.get("confidence") or "low_pc_only")
+        if c_key in tier_counts:
+            tier_counts[c_key] += 1
+        sh = n.get("sensor_health") or {}
+        gr = n.get("granular") or {}
+        if gr.get("has_biometrics"):
+            bio_covs.append(float(gr.get("epoch_coverage_pct") or 0.0))
+        dm = int(sh.get("dropout_minutes") or 0)
+        if dm > 0:
+            total_dropout_min += dm
+        if int(sh.get("dropout_gap_count") or 0) > 0:
+            dropout_affected += 1
+        if sh.get("pc_dropout_recovered"):
+            pc_dropout_recovered_cnt += 1
+        if (n.get("environment") or {}).get("has_env"):
+            env_fused_cnt += 1
+
+    confidence_analytics = {
+        "avg_confidence_score": round(statistics.mean(conf_scores), 1) if conf_scores else None,
+        "avg_confidence_score_7d": round(statistics.mean(conf_scores_7), 1) if conf_scores_7 else None,
+        "tier_counts": tier_counts,
+        "biometric_nights_count": len(bio_covs),
+        "avg_biometric_coverage_pct": round(statistics.mean(bio_covs), 1) if bio_covs else None,
+        "total_dropout_minutes": total_dropout_min,
+        "dropout_affected_nights": dropout_affected,
+        "pc_dropout_recovered_nights": pc_dropout_recovered_cnt,
+        "env_fused_nights": env_fused_cnt,
+    }
 
     late_media_cnt = sum(1 for n in complete if str(n.get("bedtime_trigger", "")).startswith("pc_media:"))
     # Post-midnight bedtime: sleep_start_mod in [00:15 .. 11:00) -> [15 .. 660)
@@ -1292,6 +1715,14 @@ def _build_summary_metrics(
         "avg_score": round(statistics.mean(scores)) if scores else None,
         "avg_score_7d": round(statistics.mean(scores_7)) if scores_7 else None,
         "consistency_index": consistency_idx,
+        "sleep_regularity_index": sri_info["sri"],
+        "sleep_regularity_index_7d": sri_info["sri_7d"],
+        "sri_pairs_count": sri_info["pairs_count"],
+        "sri_grade": sri_info["grade"],
+        "midpoint_drift_min_per_night": drift_info["slope_min_per_night"],
+        "midpoint_drift_direction": drift_info["direction"],
+        "midpoint_drift": drift_info,
+        "confidence_analytics": confidence_analytics,
         "late_media_nights_pct": round(100.0 * late_media_cnt / len(complete)),
         "post_midnight_bed_pct": round(100.0 * post_mid_cnt / len(complete)),
         "avg_post_pc_phone_minutes": avg_post_pc_phone,
@@ -1343,6 +1774,39 @@ def _generate_habit_insights(
         insights.append(
             f"Social jetlag detected: weekend sleep midpoint shifts {abs(int(round(jetlag)))}m {direction} than weeknights, "
             "creating Monday circadian drag."
+        )
+
+    sri_val = summary.get("sleep_regularity_index")
+    if sri_val is not None:
+        if sri_val >= 82.0:
+            insights.append(
+                f"High Sleep Regularity Index (SRI {sri_val:.1f}/100, {summary.get('sri_grade')}) across "
+                f"{summary.get('sri_pairs_count', 0)} consecutive night pairs — strong day-to-day circadian phase locking."
+            )
+        elif sri_val < 65.0:
+            insights.append(
+                f"Low Sleep Regularity Index (SRI {sri_val:.1f}/100, {summary.get('sri_grade')}) across "
+                f"{summary.get('sri_pairs_count', 0)} consecutive night pairs — sleep/wake epochs vary substantially from one 24h cycle to the next."
+            )
+
+    drift_info = summary.get("midpoint_drift") or {}
+    drift_slope = drift_info.get("slope_min_per_night")
+    drift_dir = drift_info.get("direction")
+    if drift_slope is not None and drift_dir in ("DELAYING", "ADVANCING") and abs(drift_slope) >= 6.0:
+        verb = "drifting later" if drift_dir == "DELAYING" else "advancing earlier"
+        total_sh = drift_info.get("total_shift_min")
+        shift_note = f" ({total_sh:+.0f}m cumulative)" if total_sh is not None else ""
+        insights.append(
+            f"Circadian phase drift: sleep midpoint is {verb} at {drift_slope:+.1f}m/night{shift_note} over "
+            f"{drift_info.get('nights_analyzed', 0)} nights."
+        )
+
+    conf_an = summary.get("confidence_analytics") or {}
+    if conf_an.get("dropout_affected_nights", 0) > 0:
+        insights.append(
+            f"Sensor dropout telemetry: {conf_an['dropout_affected_nights']} biometric night(s) had temporary epoch gaps "
+            f"({conf_an['total_dropout_minutes']}m total, avg coverage {conf_an.get('avg_biometric_coverage_pct', '--')}%) — "
+            "verify Unrestricted Battery is enabled for Somnus Fuse on Android."
         )
 
     media_pct = summary.get("late_media_nights_pct", 0)
@@ -1418,6 +1882,21 @@ def render_markdown_report(analysis: dict[str, Any]) -> str:
         f"| **Mean Bedtime** | `{s.get('avg_bedtime_hhmm', '--:--')}` | — | Circular SD `±{int(round(s['bedtime_sd_minutes'])) if s.get('bedtime_sd_minutes') is not None else '--'}m` |",
         f"| **Mean Wake Time** | `{s.get('avg_wake_hhmm', '--:--')}` | — | Circular SD `±{int(round(s['wake_sd_minutes'])) if s.get('wake_sd_minutes') is not None else '--'}m` |",
         f"| **Circadian Midpoint** | `{s.get('avg_midpoint_hhmm', '--:--')}` | — | Consistency Index `{s.get('consistency_index', '--')}/100` |",
+        f"| **Sleep Regularity (SRI)** | `{s['sleep_regularity_index']:.1f}/100` ({s.get('sri_grade', '--')}) | `{s['sleep_regularity_index_7d']:.1f}/100` | 24h epoch-match regularity (`{s.get('sri_pairs_count', 0)}` consecutive pairs) |"
+        if s.get("sleep_regularity_index") is not None and s.get("sleep_regularity_index_7d") is not None
+        else (
+            f"| **Sleep Regularity (SRI)** | `{s['sleep_regularity_index']:.1f}/100` ({s.get('sri_grade', '--')}) | — | 24h epoch-match regularity (`{s.get('sri_pairs_count', 0)}` consecutive pairs) |"
+            if s.get("sleep_regularity_index") is not None
+            else "| **Sleep Regularity (SRI)** | `--` | — | Requires >=2 consecutive completed nights |"
+        ),
+        f"| **Midpoint Phase Drift** | `{(s.get('midpoint_drift') or {}).get('slope_min_per_night'):+.1f}m/night` ({s.get('midpoint_drift_direction', '--')}) | `{(s.get('midpoint_drift') or {}).get('slope_7d_min_per_night'):+.1f}m/night` | Circular-unwrapped trajectory |"
+        if (s.get("midpoint_drift") or {}).get("slope_min_per_night") is not None and (s.get("midpoint_drift") or {}).get("slope_7d_min_per_night") is not None
+        else (
+            f"| **Midpoint Phase Drift** | `{(s.get('midpoint_drift') or {}).get('slope_min_per_night'):+.1f}m/night` ({s.get('midpoint_drift_direction', '--')}) | — | Circular-unwrapped trajectory |"
+            if (s.get("midpoint_drift") or {}).get("slope_min_per_night") is not None
+            else "| **Midpoint Phase Drift** | `--` | — | Requires >=3 completed nights |"
+        ),
+        f"| **Telemetry Confidence** | `{(s.get('confidence_analytics') or {}).get('avg_confidence_score', '--')}/100` | `{(s.get('confidence_analytics') or {}).get('avg_confidence_score_7d', '--')}/100` | Biometric: `{(s.get('confidence_analytics') or {}).get('biometric_nights_count', 0)}` nights, dropouts: `{(s.get('confidence_analytics') or {}).get('dropout_affected_nights', 0)}` |",
         f"| **Rolling Sleep Debt** | `{s.get('sleep_debt_14d_hours', 0):.1f}h` (14d) | `{s.get('sleep_debt_7d_hours', 0):.1f}h` (7d) | Cumulative deficit vs target |",
         f"| **Social Jetlag** | `{int(round(s['social_jetlag_minutes'])) if s.get('social_jetlag_minutes') is not None else 0:+d}m` | — | Weekend vs Weekday midpoint shift |",
         f"| **Late-Night PC Media** | `{s.get('late_media_nights_pct', 0)}%` of nights | — | Active video/audio immediately pre-sleep |",

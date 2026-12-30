@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
+import tempfile
 import webbrowser
 from pathlib import Path
 
@@ -16,6 +18,24 @@ from .collectors import backfill_from_journal, normalize_phone_webhook, probe_pc
 from .config import detect_lan_ip, get_data_dir, load_config, save_config
 from .db import SomnusDB
 from .server import run_server
+
+
+def _atomic_write_text(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent))
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(text)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp_path, path)
+    except Exception:
+        try:
+            tmp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -38,9 +58,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_rep.add_argument("--days", type=int, default=30, help="Number of circadian nights to analyze (default: 30)")
     p_rep.add_argument("--format", choices=("markdown", "json"), default="markdown", help="Output format")
     p_rep.add_argument("--out", help="Optional output file path")
+    p_rep.add_argument("--no-backfill", action="store_true", help="Do not invoke journalctl backfill if DB is empty")
 
     p_st = sub.add_parser("status", help="Show live PC state, Android pairing status, and event counts")
     p_st.add_argument("--json", action="store_true", help="Emit JSON output")
+    p_st.add_argument("--days", type=int, default=14, help="Nights window for circadian analytics snapshot (default: 14)")
 
     sub.add_parser("pair-url", help="Print the LAN Android 1-tap setup QR link and webhook endpoints")
 
@@ -72,7 +94,10 @@ def main(argv: list[str] | None = None) -> int:
     if cmd == "daemon":
         if args.host:
             cfg["host"] = args.host
-        if args.port:
+        if args.port is not None:
+            if not (1 <= args.port <= 65535):
+                print(f"[somnus-fuse] Invalid port: {args.port} (must be 1..65535)", file=sys.stderr)
+                return 2
             cfg["port"] = args.port
         if not args.no_auto_backfill and not db.get_meta("last_backfill_at"):
             backfill_from_journal(db, since_days=45)
@@ -87,6 +112,9 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if cmd == "backfill":
+        if not (1 <= args.days <= 365):
+            print(f"[somnus-fuse] Invalid --days: {args.days} (must be 1..365)", file=sys.stderr)
+            return 2
         stats = backfill_from_journal(db, since_days=args.days)
         print(
             f"[somnus-fuse] Scanned {stats['lines_scanned']} journal lines -> "
@@ -95,29 +123,37 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if cmd == "report":
-        if db.event_counts()["total"] == 0:
+        days_arg = getattr(args, "days", 30)
+        fmt_arg = getattr(args, "format", "markdown")
+        out_arg = getattr(args, "out", None)
+        no_bf = bool(getattr(args, "no_backfill", False))
+        if not (1 <= days_arg <= 365):
+            print(f"[somnus-fuse] Invalid --days: {days_arg} (must be 1..365)", file=sys.stderr)
+            return 2
+        if not no_bf and db.event_counts()["total"] == 0:
             backfill_from_journal(db, since_days=45)
-        analysis = analyze_sleep_history(db, cfg, days=args.days)
+        analysis = analyze_sleep_history(db, cfg, days=days_arg)
         output = (
             json.dumps(analysis, indent=2)
-            if args.format == "json"
+            if fmt_arg == "json"
             else render_markdown_report(analysis)
         )
-        if args.out:
-            out_path = Path(args.out).expanduser()
-            out_path.parent.mkdir(parents=True, exist_ok=True)
-            out_path.write_text(output, encoding="utf-8")
+        if out_arg:
+            out_path = Path(out_arg).expanduser()
+            _atomic_write_text(out_path, output)
             print(f"[somnus-fuse] Wrote report to {out_path}")
         else:
             # Also save latest snapshot in data_dir/reports/latest-sleep-report.md
             rep_dir = get_data_dir() / "reports"
-            rep_dir.mkdir(parents=True, exist_ok=True)
-            ext = "json" if args.format == "json" else "md"
-            (rep_dir / f"latest-sleep-report.{ext}").write_text(output, encoding="utf-8")
+            ext = "json" if fmt_arg == "json" else "md"
+            _atomic_write_text(rep_dir / f"latest-sleep-report.{ext}", output)
             sys.stdout.write(output + ("\n" if not output.endswith("\n") else ""))
         return 0
 
     if cmd == "status":
+        if not (1 <= args.days <= 365):
+            print(f"[somnus-fuse] Invalid --days: {args.days} (must be 1..365)", file=sys.stderr)
+            return 2
         pc = probe_pc_live_state()
         counts = db.event_counts()
         lan_ip = detect_lan_ip()
@@ -127,6 +163,24 @@ def main(argv: list[str] | None = None) -> int:
         latest_env = db.get_latest_env_reading()
         counts["epochs"] = db.epoch_count()
         counts["env_readings"] = db.env_count()
+        sleep_analytics: dict[str, object] | None = None
+        if counts["total"] > 0:
+            snap = analyze_sleep_history(db, cfg, days=args.days)
+            sm = snap.get("summary") or {}
+            ca = sm.get("confidence_analytics") or {}
+            md_info = sm.get("midpoint_drift") or {}
+            sleep_analytics = {
+                "window_days": args.days,
+                "completed_nights": sm.get("completed_nights_count", 0),
+                "avg_sleep_minutes": sm.get("avg_sleep_minutes"),
+                "sleep_regularity_index": sm.get("sleep_regularity_index"),
+                "sri_grade": sm.get("sri_grade"),
+                "midpoint_drift_min_per_night": md_info.get("slope_min_per_night"),
+                "midpoint_drift_direction": md_info.get("direction"),
+                "avg_confidence_score": ca.get("avg_confidence_score"),
+                "dropout_affected_nights": ca.get("dropout_affected_nights", 0),
+                "pc_dropout_recovered_nights": ca.get("pc_dropout_recovered_nights", 0),
+            }
         payload = {
             "version": __version__,
             "dashboard_url": f"http://127.0.0.1:{port}/",
@@ -137,6 +191,7 @@ def main(argv: list[str] | None = None) -> int:
             "last_phone_event_at": int(last_ph) if last_ph else None,
             "aranet4_latest": latest_env,
             "counts": counts,
+            "sleep_analytics": sleep_analytics,
         }
         if args.json:
             print(json.dumps(payload, indent=2))
@@ -162,6 +217,17 @@ def main(argv: list[str] | None = None) -> int:
                 f"  Stored Events     : {counts['total']} total ({counts['pc']} PC, {counts['phone']} Phone, "
                 f"{counts['epochs']} 1m epochs, {counts['env_readings']} Aranet4)"
             )
+            if sleep_analytics and sleep_analytics["completed_nights"]:
+                sri_val = sleep_analytics["sleep_regularity_index"]
+                sri_txt = f"{sri_val:.1f}/100 ({sleep_analytics['sri_grade']})" if sri_val is not None else "--"
+                drift_val = sleep_analytics["midpoint_drift_min_per_night"]
+                drift_txt = f"{drift_val:+.1f}m/night ({sleep_analytics['midpoint_drift_direction']})" if drift_val is not None else str(sleep_analytics["midpoint_drift_direction"] or "--")
+                conf_val = sleep_analytics["avg_confidence_score"]
+                conf_txt = f"{conf_val:.1f}/100" if conf_val is not None else "--"
+                print(
+                    f"  Circadian ({args.days}d)  : {sleep_analytics['completed_nights']} nights | "
+                    f"SRI {sri_txt} | Midpoint Drift {drift_txt} | Confidence {conf_txt}"
+                )
         return 0
 
     if cmd == "pair-url":

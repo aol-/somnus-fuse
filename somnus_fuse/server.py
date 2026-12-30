@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+from datetime import date
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import hmac
 import html
 import ipaddress
 import json
+import math
 from pathlib import Path
+import re
 import threading
 import time
 from typing import Any
@@ -23,6 +26,46 @@ from .config import detect_lan_ip, save_config
 from .db import SomnusDB
 from .notifier import PairingNotifier
 from .web_ui import ICON_SVG, render_dashboard_html, render_setup_html
+
+
+_HHMM_RE = re.compile(r"^(?:[01]\d|2[0-3]):[0-5]\d$")
+
+
+def _is_valid_hhmm(val: Any) -> bool:
+    return isinstance(val, str) and bool(_HHMM_RE.fullmatch(val.strip()))
+
+
+def _parse_int_param(query: dict[str, list[str]], key: str, default: int, lo: int, hi: int) -> int:
+    raw = (query.get(key) or [None])[0]
+    if raw is None or str(raw).strip() == "":
+        return default
+    try:
+        val = int(str(raw).strip())
+    except ValueError:
+        return default
+    return max(lo, min(hi, val))
+
+
+def _parse_finite_float(val: Any) -> float | None:
+    if isinstance(val, bool) or val is None:
+        return None
+    try:
+        f = float(val)
+    except (TypeError, ValueError):
+        return None
+    return f if math.isfinite(f) else None
+
+
+def _parse_int_value(val: Any) -> int | None:
+    if isinstance(val, bool) or val is None:
+        return None
+    try:
+        f = float(val)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(f):
+        return None
+    return int(round(f))
 
 
 def _is_loopback(ip: str) -> bool:
@@ -219,20 +262,38 @@ def make_handler(daemon: SomnusDaemon) -> type[BaseHTTPRequestHandler]:
             self.do_GET()
 
         def _read_raw_body(self, max_bytes: int = 8_388_608) -> bytes:
-            length = int(self.headers.get("Content-Length") or 0)
+            try:
+                length = int(self.headers.get("Content-Length") or 0)
+            except ValueError:
+                return b""
             if length <= 0 or length > max_bytes:
                 return b""
             return self.rfile.read(length)
 
-        def _read_json_body(self) -> dict[str, Any]:
-            raw = self._read_raw_body(max_bytes=524_288)
-            if not raw:
-                return {}
+        def _read_json_body(self) -> tuple[dict[str, Any], bool]:
+            """Return (parsed_dict, ok). Empty body yields ({}, True); invalid/non-object JSON yields ({}, False)."""
+            raw_len_hdr = self.headers.get("Content-Length")
+            if raw_len_hdr is not None and raw_len_hdr.strip() != "":
+                try:
+                    decl_len = int(raw_len_hdr)
+                except ValueError:
+                    return {}, False
+                if decl_len < 0 or decl_len > 524_288:
+                    return {}, False
+                if decl_len == 0:
+                    return {}, True
+                raw = self.rfile.read(decl_len)
+            else:
+                return {}, True
+            if not raw or not raw.strip():
+                return {}, True
             try:
                 parsed = json.loads(raw.decode("utf-8"))
-                return parsed if isinstance(parsed, dict) else {}
+                if isinstance(parsed, dict):
+                    return parsed, True
+                return {}, False
             except (UnicodeDecodeError, json.JSONDecodeError):
-                return {}
+                return {}, False
 
         def do_GET(self) -> None:
             parsed = urlparse(self.path)
@@ -357,9 +418,8 @@ def make_handler(daemon: SomnusDaemon) -> type[BaseHTTPRequestHandler]:
                 # Redirect private LAN browser visits on "/" directly to "/setup" instead of raw JSON 401
                 accept = (self.headers.get("Accept") or "").lower()
                 if path == "/" and ("text/html" in accept or "*/*" in accept):
-                    target = "/setup" if self._is_authorized_setup(query) else "/setup"
                     self.send_response(HTTPStatus.FOUND)
-                    self.send_header("Location", target)
+                    self.send_header("Location", "/setup")
                     self.end_headers()
                     return
                 self._send_json(
@@ -384,7 +444,10 @@ def make_handler(daemon: SomnusDaemon) -> type[BaseHTTPRequestHandler]:
                 paired_at = daemon.db.get_meta("phone_paired_at")
                 last_ph_at = daemon.db.get_meta("last_phone_event_at")
                 last_summary_raw = daemon.db.get_meta("last_phone_summary_json")
-                last_summary = json.loads(last_summary_raw) if last_summary_raw else None
+                try:
+                    last_summary = json.loads(last_summary_raw) if last_summary_raw else None
+                except json.JSONDecodeError:
+                    last_summary = None
                 pc_live = daemon.last_pc_probe or probe_pc_live_state()
                 recent = daemon.db.query_events(limit=20, descending=True)
                 counts = daemon.db.event_counts()
@@ -427,7 +490,7 @@ def make_handler(daemon: SomnusDaemon) -> type[BaseHTTPRequestHandler]:
                 return
 
             if path == "/api/v1/aranet/history":
-                hours = max(1, min(720, int(query.get("hours", ["72"])[0] or 72)))
+                hours = _parse_int_param(query, "hours", 72, 1, 720)
                 now_ts = int(time.time())
                 raw_rows = daemon.db.query_env_readings(now_ts - hours * 3600, now_ts + 60)
                 latest_env = daemon.db.get_latest_env_reading()
@@ -465,13 +528,13 @@ def make_handler(daemon: SomnusDaemon) -> type[BaseHTTPRequestHandler]:
                 return
 
             if path == "/api/v1/report":
-                days = max(1, min(180, int(query.get("days", ["30"])[0] or 30)))
+                days = _parse_int_param(query, "days", 30, 1, 180)
                 report = analyze_sleep_history(daemon.db, daemon.cfg, days=days)
                 self._send_json(HTTPStatus.OK, report)
                 return
 
             if path == "/api/v1/report.md":
-                days = max(1, min(180, int(query.get("days", ["30"])[0] or 30)))
+                days = _parse_int_param(query, "days", 30, 1, 180)
                 report = analyze_sleep_history(daemon.db, daemon.cfg, days=days)
                 md = render_markdown_report(report)
                 self._send_text(
@@ -500,13 +563,23 @@ def make_handler(daemon: SomnusDaemon) -> type[BaseHTTPRequestHandler]:
                 text = raw_body.decode("utf-8", errors="replace")
                 dev_name = str(daemon.db.get_meta("aranet4_device_name") or "Aranet4")
                 ctype = (self.headers.get("Content-Type") or "").lower()
-                if "application/json" in ctype or text.lstrip().startswith("{"):
+                stripped = text.lstrip()
+                if "application/json" in ctype or stripped.startswith("{") or stripped.startswith("["):
                     try:
                         j = json.loads(text)
+                    except json.JSONDecodeError:
+                        if "application/json" in ctype:
+                            self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "invalid_json"})
+                            return
+                        j = None
+                    if j is not None:
+                        if not isinstance(j, dict):
+                            self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "invalid_json"})
+                            return
                         csv_text = str(j.get("csv") or "")
                         if j.get("device_name"):
                             dev_name = str(j["device_name"])[:48]
-                    except json.JSONDecodeError:
+                    else:
                         csv_text = text
                 else:
                     csv_text = text
@@ -523,7 +596,10 @@ def make_handler(daemon: SomnusDaemon) -> type[BaseHTTPRequestHandler]:
                 )
                 return
 
-            body = self._read_json_body()
+            body, json_ok = self._read_json_body()
+            if not json_ok:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "invalid_json"})
+                return
 
             if path in ("/api/v1/phone/event", "/api/v1/phone/ping", "/api/v1/phone/webhook"):
                 self._handle_phone_ingest(query, body)
@@ -559,19 +635,44 @@ def make_handler(daemon: SomnusDaemon) -> type[BaseHTTPRequestHandler]:
                 if len(night_date) != 10:
                     self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "invalid_night_date"})
                     return
-                q_rating = body.get("quality_rating")
+                try:
+                    date.fromisoformat(night_date)
+                except ValueError:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "invalid_night_date"})
+                    return
+                q_rating_raw = body.get("quality_rating")
+                q_rating_val: int | None = None
+                if q_rating_raw is not None and q_rating_raw != "":
+                    q_rating_val = _parse_int_value(q_rating_raw)
+                    if q_rating_val is None:
+                        self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "invalid_quality_rating"})
+                        return
                 m_sleep_arg: int | None = -1
                 if "manual_sleep_minutes" in body:
                     ms_val = body.get("manual_sleep_minutes")
-                    m_sleep_arg = None if ms_val is None or ms_val == "" else int(float(ms_val))
+                    if ms_val is None or ms_val == "":
+                        m_sleep_arg = None
+                    else:
+                        parsed_ms = _parse_int_value(ms_val)
+                        if parsed_ms is None:
+                            self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "invalid_manual_sleep_minutes"})
+                            return
+                        m_sleep_arg = parsed_ms
                 elif "manual_sleep_hours" in body:
                     mh_val = body.get("manual_sleep_hours")
-                    m_sleep_arg = None if mh_val is None or mh_val == "" else int(round(float(mh_val) * 60.0))
+                    if mh_val is None or mh_val == "":
+                        m_sleep_arg = None
+                    else:
+                        parsed_mh = _parse_finite_float(mh_val)
+                        if parsed_mh is None:
+                            self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "invalid_manual_sleep_hours"})
+                            return
+                        m_sleep_arg = int(round(parsed_mh * 60.0))
                 tags = body.get("tags") if isinstance(body.get("tags"), list) else None
                 notes = str(body.get("notes") or "")
                 saved = daemon.db.upsert_night_note(
                     night_date=night_date,
-                    quality_rating=int(q_rating) if q_rating is not None else None,
+                    quality_rating=q_rating_val,
                     manual_sleep_minutes=m_sleep_arg,
                     tags=[str(t)[:32] for t in tags] if tags is not None else None,
                     notes=notes,
@@ -581,11 +682,21 @@ def make_handler(daemon: SomnusDaemon) -> type[BaseHTTPRequestHandler]:
 
             if path == "/api/v1/settings":
                 if "target_sleep_hours" in body:
-                    daemon.cfg["target_sleep_hours"] = max(4.0, min(12.0, float(body["target_sleep_hours"])))
+                    tsh = _parse_finite_float(body["target_sleep_hours"])
+                    if tsh is None:
+                        self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "invalid_target_sleep_hours"})
+                        return
+                    daemon.cfg["target_sleep_hours"] = max(4.0, min(12.0, tsh))
                 if "target_bedtime" in body:
-                    daemon.cfg["target_bedtime"] = str(body["target_bedtime"])[:5]
+                    if not _is_valid_hhmm(body["target_bedtime"]):
+                        self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "invalid_target_bedtime"})
+                        return
+                    daemon.cfg["target_bedtime"] = str(body["target_bedtime"]).strip()
                 if "target_wake" in body:
-                    daemon.cfg["target_wake"] = str(body["target_wake"])[:5]
+                    if not _is_valid_hhmm(body["target_wake"]):
+                        self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "invalid_target_wake"})
+                        return
+                    daemon.cfg["target_wake"] = str(body["target_wake"]).strip()
                 save_config(daemon.cfg)
                 self._send_json(HTTPStatus.OK, {"ok": True, "config": {
                     "target_sleep_hours": daemon.cfg["target_sleep_hours"],
@@ -640,9 +751,14 @@ def make_handler(daemon: SomnusDaemon) -> type[BaseHTTPRequestHandler]:
                 items = [body]
             else:
                 items = []
-            upserted = daemon.db.upsert_minute_epochs(items[:1440])
+            capped_items = items[:1440]
+            upserted = daemon.db.upsert_minute_epochs(capped_items)
             now_ts = int(time.time())
-            total_coughs = sum(int(x.get("cough_count") or 0) for x in items)
+            total_coughs = 0
+            for x in capped_items:
+                c_val = _parse_int_value(x.get("cough_count"))
+                if c_val is not None and c_val > 0:
+                    total_coughs += min(300, c_val)
             daemon.notifier.on_phone_event_received(
                 {
                     "ts": now_ts,

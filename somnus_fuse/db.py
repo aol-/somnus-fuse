@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import sqlite3
 import threading
@@ -75,6 +76,28 @@ CREATE TABLE IF NOT EXISTS meta (
 """
 
 
+def _safe_float(val: Any, default: float) -> float:
+    if isinstance(val, bool) or val is None:
+        return default
+    try:
+        f = float(val)
+    except (TypeError, ValueError):
+        return default
+    return f if math.isfinite(f) else default
+
+
+def _safe_int(val: Any, default: int) -> int:
+    if isinstance(val, bool) or val is None:
+        return default
+    try:
+        f = float(val)
+    except (TypeError, ValueError):
+        return default
+    if not math.isfinite(f):
+        return default
+    return int(round(f))
+
+
 def local_iso(ts: int | float | None = None) -> str:
     dt = datetime.fromtimestamp(ts).astimezone() if ts is not None else datetime.now().astimezone()
     return dt.isoformat(timespec="seconds")
@@ -133,7 +156,13 @@ class SomnusDB:
         fingerprint: str | None = None,
         dedup_window_sec: int = 2,
     ) -> bool:
-        ts_int = int(round(ts if ts is not None else datetime.now().timestamp()))
+        if ts is None:
+            ts_int = int(round(datetime.now().timestamp()))
+        else:
+            ts_f = _safe_float(ts, float("nan"))
+            if not math.isfinite(ts_f) or ts_f <= 0:
+                return False
+            ts_int = int(round(ts_f))
         iso = local_iso(ts_int)
         fp = fingerprint or make_fingerprint(ts_int, source, kind, detail, bucket_sec=max(1, dedup_window_sec))
         payload_dict = payload or {}
@@ -168,7 +197,12 @@ class SomnusDB:
             conn = self._connect()
             try:
                 for r in rows:
-                    ts_int = int(r["ts"])
+                    if not isinstance(r, dict):
+                        continue
+                    ts_f = _safe_float(r.get("ts"), float("nan"))
+                    if not math.isfinite(ts_f) or ts_f <= 0:
+                        continue
+                    ts_int = int(round(ts_f))
                     iso = r.get("iso_ts") or local_iso(ts_int)
                     source = str(r["source"])
                     kind = str(r["kind"])
@@ -261,6 +295,12 @@ class SomnusDB:
                 row = conn.execute(sql, params).fetchone()
                 if not row:
                     return None
+                try:
+                    payload = json.loads(row["payload_json"] or "{}")
+                    if not isinstance(payload, dict):
+                        payload = {}
+                except json.JSONDecodeError:
+                    payload = {}
                 return {
                     "id": row["id"],
                     "ts": row["ts"],
@@ -268,7 +308,7 @@ class SomnusDB:
                     "source": row["source"],
                     "kind": row["kind"],
                     "detail": row["detail"],
-                    "payload": json.loads(row["payload_json"] or "{}"),
+                    "payload": payload,
                 }
             finally:
                 conn.close()
@@ -329,16 +369,26 @@ class SomnusDB:
             conn = self._connect()
             try:
                 for ep in epochs:
-                    raw_ts = int(float(ep.get("minute_ts") or ep.get("ts") or datetime.now().timestamp()))
+                    if not isinstance(ep, dict):
+                        continue
+                    ts_val = ep.get("minute_ts") if ep.get("minute_ts") is not None else ep.get("ts")
+                    if ts_val is None:
+                        raw_ts = int(datetime.now().timestamp())
+                    else:
+                        ts_f = _safe_float(ts_val, float("nan"))
+                        if not math.isfinite(ts_f) or ts_f <= 0:
+                            continue
+                        raw_ts = int(ts_f)
                     m_ts = (raw_ts // 60) * 60
                     source = str(ep.get("source") or "phone")[:24]
-                    motion_mg = max(0.0, float(ep.get("motion_mg") or 0.0))
-                    motion_peaks = max(0, int(ep.get("motion_peaks") or 0))
-                    cough_count = max(0, int(ep.get("cough_count") or 0))
-                    quiet_db = float(ep.get("quiet_db") if ep.get("quiet_db") is not None else -65.0)
-                    peak_db = float(ep.get("peak_db") if ep.get("peak_db") is not None else quiet_db)
-                    disturbed_sec = max(0, min(60, int(ep.get("disturbed_sec") or 0)))
-                    ambient_lux = float(ep.get("ambient_lux") if ep.get("ambient_lux") is not None else -1.0)
+                    motion_mg = max(0.0, min(10_000.0, _safe_float(ep.get("motion_mg"), 0.0)))
+                    motion_peaks = max(0, min(600, _safe_int(ep.get("motion_peaks"), 0)))
+                    cough_count = max(0, min(300, _safe_int(ep.get("cough_count"), 0)))
+                    quiet_db = max(-120.0, min(0.0, _safe_float(ep.get("quiet_db"), -65.0)))
+                    peak_db = max(-120.0, min(0.0, _safe_float(ep.get("peak_db"), quiet_db)))
+                    disturbed_sec = max(0, min(60, _safe_int(ep.get("disturbed_sec"), 0)))
+                    ambient_lux_raw = _safe_float(ep.get("ambient_lux"), -1.0)
+                    ambient_lux = -1.0 if ambient_lux_raw < 0 else min(200_000.0, ambient_lux_raw)
                     screen_on = 1 if ep.get("screen_on") else 0
                     charging = 1 if ep.get("charging") else 0
                     conn.execute(
@@ -414,21 +464,43 @@ class SomnusDB:
             conn = self._connect()
             try:
                 for r in rows:
-                    raw_ts = int(float(r.get("ts") or r.get("minute_ts") or datetime.now().timestamp()))
-                    m_ts = int(r.get("minute_ts") or ((raw_ts // 60) * 60))
-                    m_ts = (m_ts // 60) * 60
-                    co2 = int(round(float(r["co2_ppm"])))
+                    if not isinstance(r, dict):
+                        continue
+                    ts_src = r.get("ts") if r.get("ts") is not None else r.get("minute_ts")
+                    if ts_src is None:
+                        raw_ts = int(datetime.now().timestamp())
+                    else:
+                        ts_f = _safe_float(ts_src, float("nan"))
+                        if not math.isfinite(ts_f) or ts_f <= 0:
+                            continue
+                        raw_ts = int(ts_f)
+                    m_src = r.get("minute_ts")
+                    m_f = _safe_float(m_src, float("nan")) if m_src is not None else float("nan")
+                    m_ts = (int(m_f) // 60) * 60 if (math.isfinite(m_f) and m_f > 0) else ((raw_ts // 60) * 60)
+                    co2_f = _safe_float(r.get("co2_ppm"), float("nan"))
+                    if not math.isfinite(co2_f):
+                        continue
+                    co2 = int(round(co2_f))
                     if co2 <= 0 or co2 > 15000:
                         continue
                     if "temp_c" in r and r["temp_c"] is not None:
-                        tc = float(r["temp_c"])
-                        tf = float(r.get("temp_f") if r.get("temp_f") is not None else (tc * 9.0 / 5.0 + 32.0))
-                    else:
-                        tf = float(r["temp_f"])
+                        tc = _safe_float(r["temp_c"], float("nan"))
+                        if not math.isfinite(tc) or tc < -50.0 or tc > 90.0:
+                            continue
+                        tf = _safe_float(r.get("temp_f"), tc * 9.0 / 5.0 + 32.0)
+                    elif "temp_f" in r and r["temp_f"] is not None:
+                        tf = _safe_float(r["temp_f"], float("nan"))
+                        if not math.isfinite(tf) or tf < -58.0 or tf > 194.0:
+                            continue
                         tc = (tf - 32.0) * 5.0 / 9.0
-                    hum = max(0, min(100, int(round(float(r["humidity_pct"])))))
-                    press = float(r.get("pressure_hpa") or 0.0)
-                    bat = int(r.get("battery_pct") if r.get("battery_pct") is not None else -1)
+                    else:
+                        continue
+                    hum_f = _safe_float(r.get("humidity_pct"), float("nan"))
+                    if not math.isfinite(hum_f):
+                        continue
+                    hum = max(0, min(100, int(round(hum_f))))
+                    press = max(0.0, min(1500.0, _safe_float(r.get("pressure_hpa"), 0.0)))
+                    bat = max(-1, min(100, _safe_int(r.get("battery_pct"), -1)))
                     dev = str(r.get("device_name") or "Aranet4")[:48]
                     src = str(r.get("source") or "ble_adv")[:24]
                     conn.execute(

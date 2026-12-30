@@ -299,6 +299,9 @@ public final class BedsideEpochSampler implements SensorEventListener {
             float x = event.values[0];
             float y = event.values[1];
             float z = event.values[2];
+            if (!Float.isFinite(x) || !Float.isFinite(y) || !Float.isFinite(z)) {
+                return;
+            }
             if (!gravityInit) {
                 gravity[0] = x;
                 gravity[1] = y;
@@ -322,7 +325,11 @@ public final class BedsideEpochSampler implements SensorEventListener {
                 lastPeakMs = nowMs;
             }
         } else if (type == Sensor.TYPE_LIGHT && event.values.length >= 1) {
-            double lux = Math.max(0.0, event.values[0]);
+            float rawLux = event.values[0];
+            if (!Float.isFinite(rawLux)) {
+                return;
+            }
+            double lux = Math.max(0.0, rawLux);
             lastKnownLux = lux;
             luxSum += lux;
             luxSamples++;

@@ -10,6 +10,7 @@ import urllib.request
 from datetime import datetime
 from typing import Any
 
+from . import __version__
 from .collectors import probe_pc_live_state
 from .db import SomnusDB
 
@@ -35,7 +36,7 @@ def send_discord_webhook(webhook_url: str, content: str) -> bool:
     req = urllib.request.Request(
         webhook_url,
         data=payload,
-        headers={"Content-Type": "application/json", "User-Agent": "SomnusFuse/1.0"},
+        headers={"Content-Type": "application/json", "User-Agent": f"SomnusFuse/{__version__}"},
         method="POST",
     )
     try:

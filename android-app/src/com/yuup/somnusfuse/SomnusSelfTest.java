@@ -83,6 +83,49 @@ public final class SomnusSelfTest {
         }
         List<String> lines = SomnusCore.splitQueueLines(q);
         assertEquals(String.valueOf(SomnusCore.MAX_QUEUE), String.valueOf(lines.size()), "ring buffer cap");
+
+        // v1.6.0 tests: NaN/Infinity epoch sanitization, epoch queue deduplication, chunking, negative-mod safety, DSP edge safety
+        String nanEpoch = SomnusCore.buildEpochJson(
+            1798560065L, Double.NaN, -3, -2, Double.NEGATIVE_INFINITY, Double.POSITIVE_INFINITY, 999, Double.NaN, true, false
+        );
+        assertTrue(!nanEpoch.contains("NaN") && !nanEpoch.contains("Infinity"), "non-finite epoch floats sanitized");
+        assertTrue(nanEpoch.contains("\"minute_ts\":1798560060"), "minute aligned on sanitized epoch");
+        assertTrue(nanEpoch.contains("\"motion_mg\":0.00"), "NaN motion -> 0.00");
+        assertTrue(nanEpoch.contains("\"disturbed_sec\":60"), "disturbed_sec clamped to 60");
+        assertTrue(nanEpoch.contains("\"ambient_lux\":-1.00"), "NaN lux -> -1.00");
+
+        assertEquals("1798560060", String.valueOf(SomnusCore.extractJsonLong(nanEpoch, "minute_ts", -1L)), "extractJsonLong");
+        assertEquals("42", String.valueOf(SomnusCore.extractJsonLong("{\"minute_ts\":\"bad\",\"minute_ts\":42}", "minute_ts", -1L)), "extractJsonLong skips non-numeric");
+        assertEquals("a\\nb\\tc\\rd", SomnusCore.escapeJson("a\nb\tc\rd\u007f"), "escapeJson escapes whitespace & strips 0x7F");
+        assertEquals("hello \"world\"\nline2", SomnusCore.extractJsonString("{\"msg\":\"hello \\\"world\\\"\\nline2\"}", "msg"), "extractJsonString escapes");
+        assertEquals("real", SomnusCore.extractJsonString("{\"note\":\"fake \\\"key\\\" val\",\"key\":\"real\"}", "key"), "extractJsonString skips value match");
+
+        // Offline epoch queue deduplicates matching minute_ts while honoring cap
+        String epQ = "";
+        epQ = SomnusCore.appendOrMergeEpochLineCapped(epQ, SomnusCore.buildEpochJson(1798560000L, 1.0, 0, 0, -60, -55, 0, 0.2, false, true), 5);
+        epQ = SomnusCore.appendOrMergeEpochLineCapped(epQ, SomnusCore.buildEpochJson(1798560060L, 2.0, 0, 1, -60, -40, 2, 0.2, false, true), 5);
+        epQ = SomnusCore.appendOrMergeEpochLineCapped(epQ, SomnusCore.buildEpochJson(1798560000L, 8.5, 2, 3, -58, -30, 5, 0.3, false, true), 5);
+        List<String> mergedEps = SomnusCore.splitQueueLines(epQ);
+        assertEquals("2", String.valueOf(mergedEps.size()), "duplicate minute_ts merged in queue");
+        assertTrue(mergedEps.get(0).contains("\"cough_count\":3"), "merged epoch carries updated values");
+
+        // Chunk splitting for large offline recovery backlogs
+        List<List<String>> chunks = SomnusCore.chunkList(lines, 100);
+        assertEquals("3", String.valueOf(chunks.size()), "240 items in chunks of 100 -> 3 chunks");
+        assertEquals("40", String.valueOf(chunks.get(2).size()), "final chunk size");
+
+        // Negative hour/minute normalization never fails
+        assertTrue(!SomnusCore.isDaytimeIdleHours(-1, 30, 22, 15), "negative hour wraps to 23:30 (night)");
+        assertTrue(SomnusCore.shouldRunBedsideSampler(-1, 0, false, false, false, 0L, 1000L), "negative hour -1 wraps to 23:00 nocturnal");
+
+        // CoughBurstTracker bounds and silence/saturation safety
+        short[] shortBuf = new short[32];
+        dsp.processFrame(shortBuf, 9999); // length > pcm.length must not throw
+        short[] silentBuf = new short[1024];
+        dsp.processFrame(silentBuf, 1024);
+        SomnusCore.AcousticSnapshot edgeSnap = dsp.drainMinute();
+        assertTrue(Double.isFinite(edgeSnap.quietDb) && Double.isFinite(edgeSnap.peakDb), "DSP stays finite on silence/clamped frame");
+
         System.out.println("SomnusSelfTest: ALL DSP & PROTOCOL CHECKS PASSED");
     }
 

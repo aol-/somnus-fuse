@@ -169,7 +169,7 @@ public final class SomnusStore {
                 String server = sp.getString(KEY_SERVER, "");
                 String token = sp.getString(KEY_TOKEN, "");
                 int totalCoughs = sp.getInt(KEY_COUGH_TOTAL, 0) + Math.max(0, coughsInMinute);
-                String updated = SomnusCore.appendQueueLineCapped(
+                String updated = SomnusCore.appendOrMergeEpochLineCapped(
                     sp.getString(KEY_EPOCH_QUEUE, ""),
                     epochJson,
                     SomnusCore.MAX_EPOCH_QUEUE
@@ -182,8 +182,10 @@ public final class SomnusStore {
                         .apply();
                 } else {
                     List<String> pending = SomnusCore.splitQueueLines(updated);
-                    if (SomnusCore.postEpochsBatch(server, token, pending)) {
-                        int epSent = sp.getInt(KEY_EPOCH_COUNT, 0) + pending.size();
+                    List<String> remaining = SomnusCore.flushEpochsChunked(server, token, pending, 120);
+                    int deliveredCount = pending.size() - remaining.size();
+                    int epSent = sp.getInt(KEY_EPOCH_COUNT, 0) + Math.max(0, deliveredCount);
+                    if (remaining.isEmpty()) {
                         sp.edit()
                             .putString(KEY_EPOCH_QUEUE, "")
                             .putInt(KEY_EPOCH_COUNT, epSent)
@@ -192,9 +194,10 @@ public final class SomnusStore {
                             .apply();
                     } else {
                         sp.edit()
-                            .putString(KEY_EPOCH_QUEUE, updated)
+                            .putString(KEY_EPOCH_QUEUE, SomnusCore.joinLines(remaining))
+                            .putInt(KEY_EPOCH_COUNT, epSent)
                             .putInt(KEY_COUGH_TOTAL, totalCoughs)
-                            .putString(KEY_LAST_STATUS, "Queued " + pending.size() + "m epochs offline")
+                            .putString(KEY_LAST_STATUS, "Queued " + remaining.size() + "m epochs offline")
                             .apply();
                     }
                 }
@@ -254,9 +257,12 @@ public final class SomnusStore {
                             remaining.add(item);
                         }
                     }
-                    // Also Opportunistically flush any pending 1m epochs
+                    // Also opportunistically flush any pending 1m epochs in bounded chunks
                     List<String> epPending = SomnusCore.splitQueueLines(sp.getString(KEY_EPOCH_QUEUE, ""));
-                    boolean epFlushed = epPending.isEmpty() || SomnusCore.postEpochsBatch(server, token, epPending);
+                    List<String> epRemaining = epPending.isEmpty()
+                        ? new ArrayList<>()
+                        : SomnusCore.flushEpochsChunked(server, token, epPending, 120);
+                    int epDelivered = epPending.size() - epRemaining.size();
 
                     int totalSent = sp.getInt(KEY_SENT_COUNT, 0) + delivered;
                     String batInfo = finalPct >= 0 ? (" • " + finalPct + "%") : "";
@@ -267,9 +273,9 @@ public final class SomnusStore {
                         .putString(KEY_QUEUE, SomnusCore.joinLines(remaining))
                         .putInt(KEY_SENT_COUNT, totalSent)
                         .putString(KEY_LAST_STATUS, status);
-                    if (epFlushed && !epPending.isEmpty()) {
-                        ed.putString(KEY_EPOCH_QUEUE, "");
-                        ed.putInt(KEY_EPOCH_COUNT, sp.getInt(KEY_EPOCH_COUNT, 0) + epPending.size());
+                    if (epDelivered > 0) {
+                        ed.putString(KEY_EPOCH_QUEUE, SomnusCore.joinLines(epRemaining));
+                        ed.putInt(KEY_EPOCH_COUNT, sp.getInt(KEY_EPOCH_COUNT, 0) + epDelivered);
                     }
                     ed.apply();
                 }

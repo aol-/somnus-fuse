@@ -37,6 +37,15 @@ public final class SomnusCore {
 
     private SomnusCore() {}
 
+    private static int floorMod(int value, int modulus) {
+        int r = value % modulus;
+        return r < 0 ? r + modulus : r;
+    }
+
+    private static double finiteOr(double value, double fallback) {
+        return Double.isFinite(value) ? value : fallback;
+    }
+
     /**
      * Determines whether active bedside sensors (16 kHz cough DSP + accelerometer + lux + 60s timer)
      * should run right now or stay 100% dormant to preserve daytime battery.
@@ -56,7 +65,7 @@ public final class SomnusCore {
         if (forceNapUntilSec > nowSec) {
             return true;
         }
-        int mod = (localHour % 24) * 60 + (localMinute % 60);
+        int mod = floorMod(localHour, 24) * 60 + floorMod(localMinute, 60);
         boolean inNightWindow = (mod >= NOCTURNAL_START_MOD) || (mod < NOCTURNAL_END_MOD);
         if (inNightWindow || continuingOvernightSleep) {
             return true;
@@ -70,12 +79,12 @@ public final class SomnusCore {
      * when opening the app should keep sensors & microphone OFF unless explicitly armed.
      */
     public static boolean isDaytimeIdleHours(int localHour, int localMinute, int bedtimeHour, int bedtimeMinute) {
-        int mod = ((localHour % 24) * 60) + (localMinute % 60);
+        int mod = floorMod(localHour, 24) * 60 + floorMod(localMinute, 60);
         if (mod < NOCTURNAL_END_MOD) {
             return false; // 00:00 .. 09:59
         }
-        int bedMod = ((bedtimeHour % 24) * 60) + (bedtimeMinute % 60);
-        int preBedMod = (bedMod - 60 + 1440) % 1440;
+        int bedMod = floorMod(bedtimeHour, 24) * 60 + floorMod(bedtimeMinute, 60);
+        int preBedMod = floorMod(bedMod - 60, 1440);
         if (preBedMod <= NOCTURNAL_END_MOD) {
             preBedMod = 20 * 60 + 30;
         }
@@ -96,7 +105,7 @@ public final class SomnusCore {
         if (forceNapUntilSec > nowSec) {
             return false;
         }
-        int mod = ((localHour % 24) * 60) + (localMinute % 60);
+        int mod = floorMod(localHour, 24) * 60 + floorMod(localMinute, 60);
         // Any unlock between 10:00 AM and 19:30 PM stops any lingering night session
         if (mod >= 10 * 60 && mod < (19 * 60 + 30)) {
             return true;
@@ -114,8 +123,8 @@ public final class SomnusCore {
     public static long computeNextBedtimeEpochMs(long nowEpochMs, int bedtimeHour, int bedtimeMinute) {
         Calendar cal = Calendar.getInstance();
         cal.setTimeInMillis(nowEpochMs);
-        cal.set(Calendar.HOUR_OF_DAY, ((bedtimeHour % 24) + 24) % 24);
-        cal.set(Calendar.MINUTE, ((bedtimeMinute % 60) + 60) % 60);
+        cal.set(Calendar.HOUR_OF_DAY, floorMod(bedtimeHour, 24));
+        cal.set(Calendar.MINUTE, floorMod(bedtimeMinute, 60));
         cal.set(Calendar.SECOND, 0);
         cal.set(Calendar.MILLISECOND, 0);
         if (cal.getTimeInMillis() <= nowEpochMs + 15_000L) {
@@ -125,13 +134,13 @@ public final class SomnusCore {
     }
 
     public static String formatHhMm(int hour, int minute) {
-        int h = ((hour % 24) + 24) % 24;
-        int m = ((minute % 60) + 60) % 60;
+        int h = floorMod(hour, 24);
+        int m = floorMod(minute, 60);
         return String.format(Locale.US, "%02d:%02d", h, m);
     }
 
     public static long millisUntilNextNocturnalStart(int localHour, int localMinute, int localSecond) {
-        int nowSecOfDay = ((localHour % 24) * 3600) + ((localMinute % 60) * 60) + (localSecond % 60);
+        int nowSecOfDay = floorMod(localHour, 24) * 3600 + floorMod(localMinute, 60) * 60 + floorMod(localSecond, 60);
         int targetSecOfDay = NOCTURNAL_START_MOD * 60;
         int deltaSec = targetSecOfDay - nowSecOfDay;
         if (deltaSec <= 0) {
@@ -157,11 +166,13 @@ public final class SomnusCore {
         private int disturbedFrames = 0;
 
         public synchronized void processFrame(short[] pcm, int length) {
-            if (pcm == null || length <= 16) return;
+            if (pcm == null) return;
+            int effLen = Math.min(length, pcm.length);
+            if (effLen <= 16) return;
             double sumSq = 0.0;
             int crossings = 0;
             short prev = pcm[0];
-            for (int i = 0; i < length; i++) {
+            for (int i = 0; i < effLen; i++) {
                 short s = pcm[i];
                 double norm = s / 32768.0;
                 sumSq += norm * norm;
@@ -170,9 +181,9 @@ public final class SomnusCore {
                 }
                 prev = s;
             }
-            double rms = Math.sqrt(sumSq / length);
+            double rms = Math.sqrt(sumSq / effLen);
             double db = 20.0 * Math.log10(Math.max(1e-5, rms));
-            double zcr = crossings / (double) (length - 1);
+            double zcr = crossings / (double) (effLen - 1);
 
             if (!initialized) {
                 baselineDb = Math.max(-75.0, Math.min(-35.0, db));
@@ -280,7 +291,13 @@ public final class SomnusCore {
             char c = raw.charAt(i);
             if (c == '"' || c == '\\') {
                 sb.append('\\').append(c);
-            } else if (c >= 0x20) {
+            } else if (c == '\n') {
+                sb.append("\\n");
+            } else if (c == '\r') {
+                sb.append("\\r");
+            } else if (c == '\t') {
+                sb.append("\\t");
+            } else if (c >= 0x20 && c != 0x7F) {
                 sb.append(c);
             }
         }
@@ -316,49 +333,167 @@ public final class SomnusCore {
         boolean screenOn,
         boolean charging
     ) {
+        double safeMotion = Math.max(0.0, Math.min(10000.0, finiteOr(motionMg, 0.0)));
+        double safeQuiet = Math.max(-120.0, Math.min(0.0, finiteOr(quietDb, -65.0)));
+        double safePeak = Math.max(-120.0, Math.min(0.0, finiteOr(peakDb, safeQuiet)));
+        double rawLux = finiteOr(ambientLux, -1.0);
+        double safeLux = rawLux < 0.0 ? -1.0 : Math.min(200000.0, rawLux);
+        long alignedMinute = minuteTs <= 0L ? 0L : (minuteTs / 60L) * 60L;
         return String.format(
             Locale.US,
             "{\"minute_ts\":%d,\"motion_mg\":%.2f,\"motion_peaks\":%d,\"cough_count\":%d,"
                 + "\"quiet_db\":%.1f,\"peak_db\":%.1f,\"disturbed_sec\":%d,\"ambient_lux\":%.2f,"
                 + "\"screen_on\":%d,\"charging\":%d}",
-            (minuteTs / 60L) * 60L,
-            Math.max(0.0, motionMg),
-            Math.max(0, motionPeaks),
-            Math.max(0, coughCount),
-            quietDb,
-            peakDb,
+            alignedMinute,
+            safeMotion,
+            Math.max(0, Math.min(600, motionPeaks)),
+            Math.max(0, Math.min(300, coughCount)),
+            safeQuiet,
+            safePeak,
             Math.max(0, Math.min(60, disturbedSec)),
-            ambientLux,
+            safeLux,
             screenOn ? 1 : 0,
             charging ? 1 : 0
         );
     }
 
     public static String extractJsonString(String json, String key) {
-        if (json == null || key == null) return "";
+        if (json == null || key == null || key.isEmpty()) return "";
         String pattern = "\"" + key + "\"";
-        int idx = json.indexOf(pattern);
-        if (idx < 0) return "";
-        int colon = json.indexOf(':', idx + pattern.length());
-        if (colon < 0) return "";
-        int q1 = json.indexOf('"', colon + 1);
-        if (q1 < 0) return "";
-        StringBuilder out = new StringBuilder();
-        boolean esc = false;
-        for (int i = q1 + 1; i < json.length(); i++) {
-            char c = json.charAt(i);
-            if (esc) {
-                out.append(c);
-                esc = false;
-            } else if (c == '\\') {
-                esc = true;
-            } else if (c == '"') {
-                return out.toString();
-            } else {
-                out.append(c);
+        int searchFrom = 0;
+        while (searchFrom < json.length()) {
+            int idx = json.indexOf(pattern, searchFrom);
+            if (idx < 0) return "";
+            int pos = idx + pattern.length();
+            while (pos < json.length() && Character.isWhitespace(json.charAt(pos))) {
+                pos++;
             }
+            if (pos >= json.length() || json.charAt(pos) != ':') {
+                searchFrom = idx + pattern.length();
+                continue;
+            }
+            pos++;
+            while (pos < json.length() && Character.isWhitespace(json.charAt(pos))) {
+                pos++;
+            }
+            if (pos >= json.length() || json.charAt(pos) != '"') {
+                searchFrom = pos;
+                continue;
+            }
+            StringBuilder out = new StringBuilder();
+            boolean esc = false;
+            for (int i = pos + 1; i < json.length(); i++) {
+                char c = json.charAt(i);
+                if (esc) {
+                    if (c == 'n') out.append('\n');
+                    else if (c == 'r') out.append('\r');
+                    else if (c == 't') out.append('\t');
+                    else out.append(c);
+                    esc = false;
+                } else if (c == '\\') {
+                    esc = true;
+                } else if (c == '"') {
+                    return out.toString();
+                } else {
+                    out.append(c);
+                }
+            }
+            return "";
         }
         return "";
+    }
+
+    public static long extractJsonLong(String json, String key, long fallback) {
+        if (json == null || key == null || key.isEmpty()) return fallback;
+        String pattern = "\"" + key + "\"";
+        int searchFrom = 0;
+        while (searchFrom < json.length()) {
+            int idx = json.indexOf(pattern, searchFrom);
+            if (idx < 0) return fallback;
+            int pos = idx + pattern.length();
+            while (pos < json.length() && Character.isWhitespace(json.charAt(pos))) pos++;
+            if (pos >= json.length() || json.charAt(pos) != ':') {
+                searchFrom = idx + pattern.length();
+                continue;
+            }
+            pos++;
+            while (pos < json.length() && Character.isWhitespace(json.charAt(pos))) pos++;
+            int start = pos;
+            if (pos < json.length() && json.charAt(pos) == '-') pos++;
+            while (pos < json.length() && Character.isDigit(json.charAt(pos))) pos++;
+            if (pos > start && !(pos == start + 1 && json.charAt(start) == '-')) {
+                try {
+                    return Long.parseLong(json.substring(start, pos));
+                } catch (NumberFormatException ignored) {
+                    searchFrom = pos;
+                    continue;
+                }
+            }
+            searchFrom = pos;
+        }
+        return fallback;
+    }
+
+    public static String appendOrMergeEpochLineCapped(String existingRaw, String epochJson, int maxItems) {
+        List<String> items = splitQueueLines(existingRaw);
+        if (epochJson != null && epochJson.trim().startsWith("{")) {
+            String trimmed = epochJson.trim();
+            long newMinTs = extractJsonLong(trimmed, "minute_ts", -1L);
+            boolean replaced = false;
+            if (newMinTs > 0L) {
+                for (int i = items.size() - 1; i >= 0; i--) {
+                    if (extractJsonLong(items.get(i), "minute_ts", -2L) == newMinTs) {
+                        items.set(i, trimmed);
+                        replaced = true;
+                        break;
+                    }
+                }
+            }
+            if (!replaced) {
+                items.add(trimmed);
+            }
+        }
+        int cap = Math.max(1, maxItems);
+        while (items.size() > cap) {
+            items.remove(0);
+        }
+        return joinLines(items);
+    }
+
+    public static List<List<String>> chunkList(List<String> items, int chunkSize) {
+        List<List<String>> chunks = new ArrayList<>();
+        if (items == null || items.isEmpty()) return chunks;
+        int sz = Math.max(1, chunkSize);
+        for (int i = 0; i < items.size(); i += sz) {
+            chunks.add(new ArrayList<>(items.subList(i, Math.min(items.size(), i + sz))));
+        }
+        return chunks;
+    }
+
+    /**
+     * Flush queued 1-minute epochs in bounded chunks so partial Wi-Fi recoveries preserve already-delivered batches.
+     * Returns the remaining undelivered items (empty list when fully synced).
+     */
+    public static List<String> flushEpochsChunked(
+        String serverUrl,
+        String apiToken,
+        List<String> epochJsonItems,
+        int chunkSize
+    ) {
+        if (epochJsonItems == null || epochJsonItems.isEmpty()) {
+            return new ArrayList<>();
+        }
+        List<List<String>> chunks = chunkList(epochJsonItems, chunkSize);
+        List<String> remaining = new ArrayList<>();
+        boolean broken = false;
+        for (List<String> chunk : chunks) {
+            if (!broken && postEpochsBatch(serverUrl, apiToken, chunk)) {
+                continue;
+            }
+            broken = true;
+            remaining.addAll(chunk);
+        }
+        return remaining;
     }
 
     public static List<String> splitQueueLines(String raw) {
