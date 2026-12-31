@@ -365,7 +365,7 @@ def _summarize_night_environment(
     under_40_rh = 0
 
     for m in range(s_slot, e_slot):
-        row = _lookup_env_near(env_map, w_start + m * 60, max_gap_min=5)
+        row = _lookup_env_near(env_map, w_start + m * 60, max_gap_min=6)
         if row is None:
             continue
         c = int(row["co2_ppm"])
@@ -391,7 +391,7 @@ def _summarize_night_environment(
         b0 = h_start + idx * 5
         b1 = min(n_slots, b0 + 5)
         sub_env = [
-            _lookup_env_near(env_map, w_start + k * 60, max_gap_min=4)
+            _lookup_env_near(env_map, w_start + k * 60, max_gap_min=6)
             for k in range(b0, b1)
         ]
         valid_env = [e for e in sub_env if e is not None]
@@ -443,9 +443,11 @@ def _summarize_night_environment(
         hum_grade = "Humid (>55% RH)"
 
     mc_score = compute_microclimate_score(co2_mean, tf_mean, rh_mean)
+    first_dev = next((str(r.get("device_name", "")) for r in env_map.values() if r.get("device_name")), "")
 
     return {
         "has_env": True,
+        "device_name": first_dev,
         "samples": len(co2_vals),
         "env_coverage_pct": env_coverage_pct,
         "microclimate_score": mc_score,
@@ -504,9 +506,12 @@ def _build_environment_overview(
     db: SomnusDB,
     now_epoch: int,
     complete_nights: list[dict[str, Any]],
+    selected_device: str | None = None,
 ) -> dict[str, Any]:
     """Build live Aranet4 snapshot, recent 72h continuous series, and sleep-quality correlations."""
-    latest = db.get_latest_env_reading()
+    devices = db.list_env_devices()
+    eff_dev = selected_device if selected_device is not None else db.resolve_primary_env_device()
+    latest = db.get_latest_env_reading(device_name=eff_dev)
     if latest is not None:
         latest = dict(latest)
         latest["microclimate_score"] = compute_microclimate_score(
@@ -514,7 +519,7 @@ def _build_environment_overview(
             float(latest["temp_f"]),
             int(latest["humidity_pct"]),
         )
-    raw_recent = db.query_env_readings(now_epoch - 72 * 3600, now_epoch + 60)
+    raw_recent = db.query_env_readings(now_epoch - 72 * 3600, now_epoch + 60, device_name=eff_dev)
     series = downsample_env_series(raw_recent, max_points=288)
 
     env_nights = [n for n in complete_nights if (n.get("environment") or {}).get("has_env")]
@@ -532,7 +537,10 @@ def _build_environment_overview(
         return round(statistics.mean(vals)) if vals else None
 
     return {
-        "total_readings": db.env_count(),
+        "total_readings": db.env_count(device_name=eff_dev) if eff_dev else db.env_count(),
+        "total_readings_all": db.env_count(),
+        "selected_device": eff_dev or "",
+        "devices": devices,
         "latest": latest,
         "env_fused_nights": len(env_nights),
         "series_72h": series,
@@ -562,12 +570,14 @@ def _classify_night_granular(
     raw_stage = ["unverified_quiet"] * n_slots
     for m in range(n_slots):
         ep = slot_ep[m]
-        if (slots[m] & active_mask) != 0 or (ep is not None and int(ep.get("screen_on") or 0) >= 1):
-            raw_stage[m] = "awake_device"
-            continue
+        in_sleep_win = s_slot <= m < e_slot
+        phone_active = bool(slots[m] & PHONE_ACTIVE) or (ep is not None and int(ep.get("screen_on") or 0) >= 1)
+        pc_active = bool(slots[m] & (PC_INPUT | PC_MEDIA))
+
         if ep is None:
-            raw_stage[m] = "unverified_quiet"
+            raw_stage[m] = "awake_device" if (phone_active or pc_active) else "unverified_quiet"
             continue
+
         coughs = int(ep.get("cough_count") or 0)
         motion = float(ep.get("motion_mg") or 0.0)
         peaks = int(ep.get("motion_peaks") or 0)
@@ -576,9 +586,27 @@ def _classify_night_granular(
         prev_cough = int((slot_ep[m - 1] or {}).get("cough_count") or 0) if m > 0 else 0
         next_cough = int((slot_ep[m + 1] or {}).get("cough_count") or 0) if m + 1 < n_slots else 0
 
-        if coughs >= 2 or (coughs == 1 and (motion >= 16.0 or dist_sec >= 6 or prev_cough >= 1 or next_cough >= 1)):
+        is_cough_fit = coughs >= 2 or (
+            coughs == 1 and (motion >= 16.0 or dist_sec >= 6 or prev_cough >= 1 or next_cough >= 1)
+        )
+        # Prioritize bedside cough disruption over concurrent screen-on or stale PC latch
+        if is_cough_fit or (coughs >= 1 and (phone_active or pc_active)):
             raw_stage[m] = "awake_cough"
-        elif peaks >= 2 or motion >= 28.0 or coughs == 1 or dist_sec >= 12 or lux >= 8.0 or (slots[m] & PHONE_GLANCE):
+            continue
+
+        if phone_active:
+            raw_stage[m] = "awake_device"
+            continue
+
+        if pc_active:
+            # Inside [s_slot, e_slot), do NOT misclassify bedside sleep stillness as awake_device
+            # when a stale desktop PC_MEDIA / PC_INPUT slot remained latched while phone is idle in bed.
+            bedside_still = in_sleep_win and motion < 45.0 and (lux < 0.0 or lux < 15.0)
+            if not bedside_still:
+                raw_stage[m] = "awake_device"
+                continue
+
+        if peaks >= 2 or motion >= 28.0 or coughs == 1 or dist_sec >= 12 or lux >= 8.0 or (slots[m] & PHONE_GLANCE):
             raw_stage[m] = "restless"
         else:
             raw_stage[m] = "light_sleep"
@@ -706,8 +734,9 @@ def _classify_night_granular(
         b1 = min(n_slots, b0 + 5)
         sub_st = raw_stage[b0:b1]
         sub_ep = [slot_ep[k] for k in range(b0, b1) if slot_ep[k] is not None]
-        # Pick representative stage: disruption wins if present, else majority
-        if "awake_cough" in sub_st:
+        c_sum = sum(int(e.get("cough_count") or 0) for e in sub_ep)
+        # Pick representative stage: cough disruption wins over awake_device whenever c_sum > 0 or awake_cough occurs
+        if "awake_cough" in sub_st or c_sum > 0:
             dom = "awake_cough"
         elif sub_st.count("awake_device") >= 2:
             dom = "awake_device"
@@ -715,7 +744,6 @@ def _classify_night_granular(
             dom = "restless"
         else:
             dom = max(set(sub_st), key=lambda x: (sub_st.count(x), -stage_priority.index(x)))
-        c_sum = sum(int(e.get("cough_count") or 0) for e in sub_ep)
         m_avg = round(sum(float(e.get("motion_mg") or 0.0) for e in sub_ep) / len(sub_ep), 1) if sub_ep else 0.0
         d_sum = sum(int(e.get("disturbed_sec") or 0) for e in sub_ep)
         p_db = round(max((float(e.get("peak_db") or -65.0) for e in sub_ep), default=-65.0), 1)
@@ -724,7 +752,7 @@ def _classify_night_granular(
             {
                 "hhmm": minutes_to_hhmm(epoch_to_minute_of_day(w_start + b0 * 60)),
                 "end_hhmm": minutes_to_hhmm(epoch_to_minute_of_day(w_start + b1 * 60)),
-                "in_window": bool(b1 > s_slot and b0 < e_slot),
+                "in_window": bool(b0 >= s_slot and b1 <= e_slot),
                 "has_ep": bool(sub_ep),
                 "stage": dom,
                 "coughs": c_sum,
@@ -756,6 +784,7 @@ def _classify_night_granular(
         "dropout_gaps": dropout_gaps,
         "has_symptom_override": has_symptom_override,
         "stage_minutes": stage_counts,
+        "in_window_stage_minutes": dict(stage_counts),
         "biometric_disrupted_minutes": disrupted_min,
         "cough_total": cough_total,
         "coughs_per_hour": coughs_per_hr,
@@ -964,11 +993,13 @@ def analyze_sleep_history(
     start_date = anchor_today - timedelta(days=max(1, days - 1))
 
     first_win_ts, _ = _local_window_bounds(start_date, boundary_hour)
+    pref_env_dev = str(cfg.get("aranet4_device") or "").strip() or None
+    selected_env_device = db.resolve_primary_env_device(pref_env_dev)
 
     all_events = db.query_events(start_ts=first_win_ts, end_ts=now_epoch + 60)
     if not all_events:
         empty = _empty_analysis(cfg, now_epoch)
-        empty["environment"] = _build_environment_overview(db, now_epoch, [])
+        empty["environment"] = _build_environment_overview(db, now_epoch, [], selected_device=selected_env_device)
         return empty
 
     earliest_event_ts = min(int(e["ts"]) for e in all_events)
@@ -977,7 +1008,14 @@ def analyze_sleep_history(
     notes_map = db.get_night_notes()
     epoch_map = db.query_minute_epochs(first_win_ts, now_epoch + 60)
     env_rows_all = db.query_env_readings(first_win_ts - 3600, now_epoch + 60)
-    env_map = {int(r["minute_ts"]): r for r in env_rows_all}
+    env_maps_by_device: dict[str, dict[int, dict[str, Any]]] = {}
+    for r in env_rows_all:
+        d_name = str(r.get("device_name") or "Aranet4")
+        env_maps_by_device.setdefault(d_name, {})[int(r["minute_ts"])] = r
+    primary_env_map: dict[int, dict[str, Any]] = (
+        env_maps_by_device.get(selected_env_device, {}) if selected_env_device else {}
+    )
+    ordered_env_devices = [str(d["device_name"]) for d in db.list_env_devices()]
 
     nights: list[dict[str, Any]] = []
     night_sleep_masks: list[tuple[date, list[int]]] = []
@@ -1247,11 +1285,23 @@ def analyze_sleep_history(
         )
         raw_stage_by_slot = gran.pop("raw_stage_by_slot")
         h_start_slot = int(gran.pop("hypno_start_slot", 0))
+        # Isolate each night strictly to a single Aranet4 sensor (never interleave two rooms).
+        night_env_map = primary_env_map
+        if pref_env_dev is None:
+            win_t0 = w_start + s_slot * 60 - 360
+            win_t1 = w_start + e_slot * 60 + 360
+            has_primary_in_win = any(win_t0 <= mts <= win_t1 for mts in night_env_map)
+            if not has_primary_in_win:
+                for cand_dev in ordered_env_devices:
+                    cand_map = env_maps_by_device.get(cand_dev, {})
+                    if any(win_t0 <= mts <= win_t1 for mts in cand_map):
+                        night_env_map = cand_map
+                        break
         night_env = _summarize_night_environment(
             w_start=w_start,
             s_slot=s_slot,
             e_slot=e_slot,
-            env_map=env_map,
+            env_map=night_env_map,
             hypno_bins=gran["hypnogram_5m"],
             h_start=h_start_slot,
             n_slots=n_slots,
@@ -1492,7 +1542,7 @@ def analyze_sleep_history(
     summary = _build_summary_metrics(
         complete_nights, nights, target_sleep_min, target_bed_mod, target_wake_mod, sri_metrics=sri_metrics
     )
-    env_overview = _build_environment_overview(db, now_epoch, complete_nights)
+    env_overview = _build_environment_overview(db, now_epoch, complete_nights, selected_device=selected_env_device)
     insights = _generate_habit_insights(summary, complete_nights, nights, db, env_overview)
 
     return {
@@ -1503,6 +1553,7 @@ def analyze_sleep_history(
             "target_bedtime": cfg.get("target_bedtime", "00:30"),
             "target_wake": cfg.get("target_wake", "08:30"),
             "day_boundary_hour": boundary_hour,
+            "aranet4_device": cfg.get("aranet4_device", ""),
         },
         "summary": summary,
         "environment": env_overview,

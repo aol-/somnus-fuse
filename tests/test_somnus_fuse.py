@@ -12,6 +12,7 @@ import unittest
 import urllib.error
 import urllib.request
 
+from somnus_fuse import __version__
 from somnus_fuse.analyzer import (
     analyze_sleep_history,
     circular_diff_minutes,
@@ -759,7 +760,7 @@ class TestSomnusFuse(unittest.TestCase):
                     rc = cli_main(["status", "--json", "--days", "7"])
                 self.assertEqual(rc, 0)
                 st = json.loads(buf.getvalue())
-                self.assertEqual(st["version"], "1.9.0")
+                self.assertEqual(st["version"], __version__)
                 self.assertIsNotNone(st["sleep_analytics"])
                 self.assertGreaterEqual(st["sleep_analytics"]["completed_nights"], 2)
                 self.assertIsNotNone(st["sleep_analytics"]["sleep_regularity_index"])
@@ -787,7 +788,10 @@ class TestSomnusFuse(unittest.TestCase):
                 self.assertIn("const REMOTE_PORTAL = true;", pub_html)
                 self.assertIn("const REMOTE_TOTP_GATE = false;", pub_html)
                 self.assertIn("CLINICAL BATHYMETRIC POLYSOMNOGRAM", pub_html)
-                self.assertIn("psgTooltip", pub_html)
+                self.assertIn("psgDockedHud", pub_html)
+                self.assertNotIn("psgTooltip", pub_html)
+                self.assertIn("MICROCLIMATE &amp; ACTIGRAPHY", pub_html)
+                self.assertIn("aranetDeviceSelect", pub_html)
                 self.assertIn("psgChipGroup", pub_html)
                 self.assertIn("togglePsgLayer", pub_html)
                 self.assertNotIn("Comfort Horizon", pub_html)
@@ -908,6 +912,39 @@ class TestSomnusFuse(unittest.TestCase):
                 daemon.stop()
                 httpd.shutdown()
                 httpd.server_close()
+
+    def test_dashboard_zero_shift_two_lane_polysomnogram_and_gjs_syntax(self) -> None:
+        import re
+        import shutil
+        import subprocess
+        from somnus_fuse.web_ui import render_dashboard_html
+
+        gjs_bin = shutil.which("gjs") or ("/usr/bin/gjs" if Path("/usr/bin/gjs").exists() else None)
+        variants = [
+            ("local", render_dashboard_html(phone_paired=True)),
+            ("remote_public", render_dashboard_html(remote_public_portal=True, api_base="/sleep")),
+            ("remote_totp", render_dashboard_html(remote_totp_gate=True, api_base="/sleep")),
+        ]
+        for label, html_doc in variants:
+            # Verify floating occluding popover is completely removed and replaced by docked HUD + 2-lane PSG
+            self.assertNotIn("psgTooltip", html_doc, label)
+            self.assertIn("psgDockedHud", html_doc, label)
+            self.assertIn("psg-docked-hud", html_doc, label)
+            self.assertIn("flex-wrap: nowrap", html_doc, label)
+            self.assertIn("font-variant-numeric: tabular-nums", html_doc, label)
+            self.assertIn("MICROCLIMATE &amp; ACTIGRAPHY", html_doc, label)
+            self.assertIn("aranetDeviceSelect", html_doc, label)
+            self.assertIn("smoothSeries3", html_doc, label)
+            self.assertIn("in_window_stage_minutes", html_doc, label)
+
+            scripts = re.findall(r"<script[^>]*>(.*?)</script>", html_doc, flags=re.S)
+            self.assertEqual(len(scripts), 1, label)
+            if gjs_bin:
+                with tempfile.NamedTemporaryFile("w", suffix=".js", encoding="utf-8") as js_file:
+                    js_file.write(f"new Function({scripts[0]!r});\n")
+                    js_file.flush()
+                    proc = subprocess.run([gjs_bin, js_file.name], capture_output=True, text=True, check=False)
+                    self.assertEqual(proc.returncode, 0, f"GJS syntax error in {label}: {proc.stderr}")
 
 
 if __name__ == "__main__":

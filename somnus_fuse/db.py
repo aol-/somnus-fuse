@@ -55,7 +55,7 @@ CREATE TABLE IF NOT EXISTS minute_epochs (
 CREATE INDEX IF NOT EXISTS idx_minute_epochs_ts ON minute_epochs(minute_ts);
 
 CREATE TABLE IF NOT EXISTS env_readings (
-    minute_ts INTEGER PRIMARY KEY,
+    minute_ts INTEGER NOT NULL,
     ts INTEGER NOT NULL,
     device_name TEXT NOT NULL DEFAULT 'Aranet4',
     co2_ppm INTEGER NOT NULL,
@@ -64,10 +64,12 @@ CREATE TABLE IF NOT EXISTS env_readings (
     humidity_pct INTEGER NOT NULL,
     pressure_hpa REAL NOT NULL DEFAULT 0.0,
     battery_pct INTEGER NOT NULL DEFAULT -1,
-    source TEXT NOT NULL DEFAULT 'ble_adv'
+    source TEXT NOT NULL DEFAULT 'ble_adv',
+    PRIMARY KEY (minute_ts, device_name)
 );
 
 CREATE INDEX IF NOT EXISTS idx_env_readings_ts ON env_readings(minute_ts);
+CREATE INDEX IF NOT EXISTS idx_env_readings_dev_ts ON env_readings(device_name, minute_ts);
 
 CREATE TABLE IF NOT EXISTS meta (
     key TEXT PRIMARY KEY,
@@ -123,8 +125,11 @@ class SomnusDB:
     def _connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(str(self.db_path), timeout=10.0, check_same_thread=False)
         conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA journal_mode=WAL;")
-        conn.execute("PRAGMA synchronous=NORMAL;")
+        try:
+            conn.execute("PRAGMA journal_mode=WAL;")
+            conn.execute("PRAGMA synchronous=NORMAL;")
+        except sqlite3.OperationalError:
+            pass
         conn.execute("PRAGMA busy_timeout=5000;")
         return conn
 
@@ -137,7 +142,43 @@ class SomnusDB:
                     conn.execute("ALTER TABLE night_notes ADD COLUMN manual_sleep_minutes INTEGER;")
                 except sqlite3.OperationalError:
                     pass
+                # Upgrade legacy single-column PK env_readings(minute_ts) -> composite PK (minute_ts, device_name)
+                # so multiple in-range Aranet4 BLE sensors never overwrite each other's 1-minute samples.
+                info = conn.execute("PRAGMA table_info(env_readings);").fetchall()
+                max_pk = max((int(r["pk"]) for r in info), default=0)
+                if max_pk == 1:
+                    conn.executescript(
+                        """
+                        CREATE TABLE IF NOT EXISTS env_readings_v2 (
+                            minute_ts INTEGER NOT NULL,
+                            ts INTEGER NOT NULL,
+                            device_name TEXT NOT NULL DEFAULT 'Aranet4',
+                            co2_ppm INTEGER NOT NULL,
+                            temp_c REAL NOT NULL,
+                            temp_f REAL NOT NULL,
+                            humidity_pct INTEGER NOT NULL,
+                            pressure_hpa REAL NOT NULL DEFAULT 0.0,
+                            battery_pct INTEGER NOT NULL DEFAULT -1,
+                            source TEXT NOT NULL DEFAULT 'ble_adv',
+                            PRIMARY KEY (minute_ts, device_name)
+                        );
+                        INSERT OR IGNORE INTO env_readings_v2 (
+                            minute_ts, ts, device_name, co2_ppm, temp_c, temp_f,
+                            humidity_pct, pressure_hpa, battery_pct, source
+                        )
+                        SELECT minute_ts, ts, device_name, co2_ppm, temp_c, temp_f,
+                               humidity_pct, pressure_hpa, battery_pct, source
+                        FROM env_readings;
+                        DROP TABLE env_readings;
+                        ALTER TABLE env_readings_v2 RENAME TO env_readings;
+                        CREATE INDEX IF NOT EXISTS idx_env_readings_ts ON env_readings(minute_ts);
+                        CREATE INDEX IF NOT EXISTS idx_env_readings_dev_ts ON env_readings(device_name, minute_ts);
+                        """
+                    )
                 conn.commit()
+            except sqlite3.OperationalError:
+                # Gracefully allow opening read-only database snapshots for analysis/verification
+                pass
             finally:
                 conn.close()
             try:
@@ -509,9 +550,8 @@ class SomnusDB:
                             minute_ts, ts, device_name, co2_ppm, temp_c, temp_f,
                             humidity_pct, pressure_hpa, battery_pct, source
                         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                        ON CONFLICT(minute_ts) DO UPDATE SET
+                        ON CONFLICT(minute_ts, device_name) DO UPDATE SET
                             ts = excluded.ts,
-                            device_name = excluded.device_name,
                             co2_ppm = excluded.co2_ppm,
                             temp_c = excluded.temp_c,
                             temp_f = excluded.temp_f,
@@ -528,46 +568,161 @@ class SomnusDB:
                 conn.close()
         return count
 
-    def query_env_readings(self, start_ts: int, end_ts: int) -> list[dict[str, Any]]:
-        s_m = (int(start_ts) // 60) * 60
-        e_m = ((int(end_ts) + 59) // 60) * 60
+    def list_env_devices(self) -> list[dict[str, Any]]:
+        """Return distinct Aranet4/environmental sensors with sample counts, bounds, and mean temperature."""
         with self._lock:
             conn = self._connect()
             try:
                 rows = conn.execute(
                     """
-                    SELECT minute_ts, ts, device_name, co2_ppm, temp_c, temp_f,
-                           humidity_pct, pressure_hpa, battery_pct, source
+                    SELECT device_name,
+                           COUNT(*) AS count,
+                           MIN(minute_ts) AS first_ts,
+                           MAX(minute_ts) AS last_ts,
+                           ROUND(AVG(temp_f), 2) AS avg_temp_f,
+                           ROUND(AVG(temp_c), 2) AS avg_temp_c
                     FROM env_readings
-                    WHERE minute_ts >= ? AND minute_ts <= ?
-                    ORDER BY minute_ts ASC
-                    """,
-                    (s_m, e_m),
+                    GROUP BY device_name
+                    ORDER BY count DESC, device_name ASC
+                    """
                 ).fetchall()
+                return [
+                    {
+                        "device_name": str(r["device_name"]),
+                        "count": int(r["count"]),
+                        "first_ts": int(r["first_ts"]),
+                        "last_ts": int(r["last_ts"]),
+                        "avg_temp_f": float(r["avg_temp_f"]),
+                        "avg_temp_c": float(r["avg_temp_c"]),
+                    }
+                    for r in rows
+                ]
+            finally:
+                conn.close()
+
+    @staticmethod
+    def _bedroom_sensor_fitness(dev: dict[str, Any], max_count: int, max_last_ts: int) -> tuple[float, int, int, str]:
+        """Score candidate sensor for occupied bedroom suitability (thermal comfort zone + continuity)."""
+        tf = float(dev.get("avg_temp_f", 68.0))
+        if 63.0 <= tf <= 72.0:
+            thermal_pts = 40.0 - abs(tf - 67.5) * 1.2
+        elif tf < 63.0:
+            # Penalize cold unheated spaces / garages / basements (<63°F, especially <58°F)
+            thermal_pts = max(0.0, 34.0 - (63.0 - tf) * 4.0)
+        else:
+            thermal_pts = max(0.0, 34.0 - (tf - 72.0) * 3.0)
+        cnt = int(dev.get("count", 0))
+        continuity_pts = 25.0 * (cnt / max(1, max_count))
+        last_ts = int(dev.get("last_ts", 0))
+        recency_pts = 2.0 if (max_last_ts > 0 and last_ts >= max_last_ts - 3600) else 0.0
+        return (round(thermal_pts + continuity_pts + recency_pts, 4), cnt, last_ts, str(dev.get("device_name", "")))
+
+    def resolve_primary_env_device(self, preferred: str | None = None, *, persist_auto: bool = True) -> str | None:
+        """Resolve configured or deterministic primary bedroom environmental sensor."""
+        clean_pref = (preferred or "").strip()
+        if clean_pref:
+            return clean_pref
+        devices = self.list_env_devices()
+        if not devices:
+            return None
+        if len(devices) == 1:
+            return str(devices[0]["device_name"])
+        known = {str(d["device_name"]) for d in devices}
+        pinned = (self.get_meta("aranet4_primary_device") or "").strip()
+        if pinned and pinned in known:
+            return pinned
+        max_cnt = max(int(d["count"]) for d in devices)
+        max_last = max(int(d["last_ts"]) for d in devices)
+        best = max(devices, key=lambda d: self._bedroom_sensor_fitness(d, max_cnt, max_last))
+        best_name = str(best["device_name"])
+        if persist_auto:
+            try:
+                self.set_meta("aranet4_primary_device", best_name)
+            except sqlite3.OperationalError:
+                pass
+        return best_name
+
+    def query_env_readings(
+        self,
+        start_ts: int,
+        end_ts: int,
+        device_name: str | None = None,
+    ) -> list[dict[str, Any]]:
+        s_m = (int(start_ts) // 60) * 60
+        e_m = ((int(end_ts) + 59) // 60) * 60
+        clean_dev = (device_name or "").strip()
+        with self._lock:
+            conn = self._connect()
+            try:
+                if clean_dev:
+                    rows = conn.execute(
+                        """
+                        SELECT minute_ts, ts, device_name, co2_ppm, temp_c, temp_f,
+                               humidity_pct, pressure_hpa, battery_pct, source
+                        FROM env_readings
+                        WHERE minute_ts >= ? AND minute_ts <= ? AND device_name = ?
+                        ORDER BY minute_ts ASC
+                        """,
+                        (s_m, e_m, clean_dev),
+                    ).fetchall()
+                else:
+                    rows = conn.execute(
+                        """
+                        SELECT minute_ts, ts, device_name, co2_ppm, temp_c, temp_f,
+                               humidity_pct, pressure_hpa, battery_pct, source
+                        FROM env_readings
+                        WHERE minute_ts >= ? AND minute_ts <= ?
+                        ORDER BY minute_ts ASC, device_name ASC
+                        """,
+                        (s_m, e_m),
+                    ).fetchall()
                 return [dict(r) for r in rows]
             finally:
                 conn.close()
 
-    def get_latest_env_reading(self) -> dict[str, Any] | None:
+    def get_latest_env_reading(self, device_name: str | None = None) -> dict[str, Any] | None:
+        clean_dev = (device_name or "").strip()
+        if not clean_dev:
+            clean_dev = self.resolve_primary_env_device(persist_auto=False) or ""
         with self._lock:
             conn = self._connect()
             try:
-                row = conn.execute(
-                    """
-                    SELECT minute_ts, ts, device_name, co2_ppm, temp_c, temp_f,
-                           humidity_pct, pressure_hpa, battery_pct, source
-                    FROM env_readings
-                    ORDER BY minute_ts DESC LIMIT 1
-                    """
-                ).fetchone()
+                if clean_dev:
+                    row = conn.execute(
+                        """
+                        SELECT minute_ts, ts, device_name, co2_ppm, temp_c, temp_f,
+                               humidity_pct, pressure_hpa, battery_pct, source
+                        FROM env_readings
+                        WHERE device_name = ?
+                        ORDER BY minute_ts DESC, ts DESC LIMIT 1
+                        """,
+                        (clean_dev,),
+                    ).fetchone()
+                else:
+                    row = conn.execute(
+                        """
+                        SELECT minute_ts, ts, device_name, co2_ppm, temp_c, temp_f,
+                               humidity_pct, pressure_hpa, battery_pct, source
+                        FROM env_readings
+                        ORDER BY minute_ts DESC, ts DESC LIMIT 1
+                        """
+                    ).fetchone()
                 return dict(row) if row else None
             finally:
                 conn.close()
 
-    def env_count(self) -> int:
+    def env_count(self, device_name: str | None = None) -> int:
+        clean_dev = (device_name or "").strip()
         with self._lock:
             conn = self._connect()
             try:
+                if clean_dev:
+                    return int(
+                        conn.execute(
+                            "SELECT COUNT(*) AS c FROM env_readings WHERE device_name = ?",
+                            (clean_dev,),
+                        ).fetchone()["c"]
+                    )
                 return int(conn.execute("SELECT COUNT(*) AS c FROM env_readings").fetchone()["c"])
             finally:
                 conn.close()

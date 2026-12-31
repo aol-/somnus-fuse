@@ -169,12 +169,17 @@ class SomnusDaemon:
         self.db = db
         self.cfg = cfg
         self.pc_monitor = LivePCMonitor(db)
-        self.aranet_monitor = Aranet4Monitor(db)
+        self.aranet_monitor = Aranet4Monitor(db, preferred_device=str(cfg.get("aranet4_device") or ""))
         self._stop_event = threading.Event()
         self.last_pc_probe: dict[str, Any] = {}
         self.notifier = PairingNotifier(db, cfg, self.setup_url_with_key)
         self._auth_lock = threading.Lock()
         self._failed_auth_by_ip: dict[str, list[float]] = {}
+
+    def resolve_aranet_device(self, query: dict[str, list[str]] | None = None) -> str | None:
+        q_dev = ((query or {}).get("device") or [""])[0].strip()[:48]
+        pref = q_dev or str(self.cfg.get("aranet4_device") or "").strip()[:48]
+        return self.db.resolve_primary_env_device(pref or None)
 
     @property
     def lan_ip(self) -> str:
@@ -587,7 +592,9 @@ def make_handler(daemon: SomnusDaemon) -> type[BaseHTTPRequestHandler]:
                 counts = daemon.db.event_counts()
                 counts["epochs"] = daemon.db.epoch_count()
                 counts["env_readings"] = daemon.db.env_count()
-                latest_env = daemon.db.get_latest_env_reading()
+                env_devices = daemon.db.list_env_devices()
+                selected_dev = daemon.resolve_aranet_device(query)
+                latest_env = daemon.db.get_latest_env_reading(device_name=selected_dev)
                 if latest_env is not None:
                     latest_env = dict(latest_env)
                     latest_env["microclimate_score"] = compute_microclimate_score(
@@ -630,7 +637,11 @@ def make_handler(daemon: SomnusDaemon) -> type[BaseHTTPRequestHandler]:
                         "aranet4": {
                             "connected": latest_env is not None,
                             "last_seen_at": int(aranet_seen) if aranet_seen else None,
-                            "total_readings": counts["env_readings"],
+                            "total_readings": daemon.db.env_count(device_name=selected_dev) if selected_dev else counts["env_readings"],
+                            "total_readings_all": counts["env_readings"],
+                            "selected_device": selected_dev or "",
+                            "configured_device": str(daemon.cfg.get("aranet4_device") or ""),
+                            "devices": env_devices,
                             "latest": latest_env,
                         },
                         "counts": counts,
@@ -642,8 +653,10 @@ def make_handler(daemon: SomnusDaemon) -> type[BaseHTTPRequestHandler]:
             if path == "/api/v1/aranet/history":
                 hours = _parse_int_param(query, "hours", 72, 1, 720)
                 now_ts = int(time.time())
-                raw_rows = daemon.db.query_env_readings(now_ts - hours * 3600, now_ts + 60)
-                latest_env = daemon.db.get_latest_env_reading()
+                env_devices = daemon.db.list_env_devices()
+                selected_dev = daemon.resolve_aranet_device(query)
+                raw_rows = daemon.db.query_env_readings(now_ts - hours * 3600, now_ts + 60, device_name=selected_dev)
+                latest_env = daemon.db.get_latest_env_reading(device_name=selected_dev)
                 if latest_env is not None:
                     latest_env = dict(latest_env)
                     latest_env["microclimate_score"] = compute_microclimate_score(
@@ -656,8 +669,16 @@ def make_handler(daemon: SomnusDaemon) -> type[BaseHTTPRequestHandler]:
                     {
                         "ok": True,
                         "hours": hours,
+                        "selected_device": selected_dev or "",
+                        "configured_device": str(daemon.cfg.get("aranet4_device") or ""),
+                        "devices": env_devices,
+                        "aranet4": {
+                            "selected_device": selected_dev or "",
+                            "devices": env_devices,
+                        },
                         "total_in_window": len(raw_rows),
-                        "total_stored": daemon.db.env_count(),
+                        "total_stored": daemon.db.env_count(device_name=selected_dev) if selected_dev else daemon.db.env_count(),
+                        "total_stored_all": daemon.db.env_count(),
                         "latest": latest_env,
                         "series": downsample_env_series(raw_rows, max_points=320),
                     },
@@ -669,7 +690,8 @@ def make_handler(daemon: SomnusDaemon) -> type[BaseHTTPRequestHandler]:
                     self._send_json(HTTPStatus.UNAUTHORIZED, {"ok": False, "error": "unauthorized"})
                     return
                 found = daemon.aranet_monitor.step(force=True)
-                latest_env = daemon.db.get_latest_env_reading()
+                selected_dev = daemon.resolve_aranet_device(query)
+                latest_env = daemon.db.get_latest_env_reading(device_name=selected_dev)
                 if latest_env is not None:
                     latest_env = dict(latest_env)
                     latest_env["microclimate_score"] = compute_microclimate_score(
@@ -677,18 +699,31 @@ def make_handler(daemon: SomnusDaemon) -> type[BaseHTTPRequestHandler]:
                         float(latest_env["temp_f"]),
                         int(latest_env["humidity_pct"]),
                     )
-                self._send_json(HTTPStatus.OK, {"ok": True, "found": len(found), "latest": latest_env})
+                self._send_json(
+                    HTTPStatus.OK,
+                    {
+                        "ok": True,
+                        "found": len(found),
+                        "selected_device": selected_dev or "",
+                        "devices": daemon.db.list_env_devices(),
+                        "latest": latest_env,
+                    },
+                )
                 return
 
             if path == "/api/v1/report":
                 days = _parse_int_param(query, "days", 30, 1, 180)
-                report = analyze_sleep_history(daemon.db, daemon.cfg, days=days)
+                q_dev = (query.get("device") or [""])[0].strip()[:48]
+                rep_cfg = dict(daemon.cfg, aranet4_device=q_dev) if q_dev else daemon.cfg
+                report = analyze_sleep_history(daemon.db, rep_cfg, days=days)
                 self._send_json(HTTPStatus.OK, report)
                 return
 
             if path == "/api/v1/report.md":
                 days = _parse_int_param(query, "days", 30, 1, 180)
-                report = analyze_sleep_history(daemon.db, daemon.cfg, days=days)
+                q_dev = (query.get("device") or [""])[0].strip()[:48]
+                rep_cfg = dict(daemon.cfg, aranet4_device=q_dev) if q_dev else daemon.cfg
+                report = analyze_sleep_history(daemon.db, rep_cfg, days=days)
                 md = render_markdown_report(report)
                 self._send_text(
                     HTTPStatus.OK,
@@ -793,7 +828,8 @@ def make_handler(daemon: SomnusDaemon) -> type[BaseHTTPRequestHandler]:
                     self._send_json(HTTPStatus.UNAUTHORIZED, {"ok": False, "error": "unauthorized"})
                     return
                 found = daemon.aranet_monitor.step(force=True)
-                latest_env = daemon.db.get_latest_env_reading()
+                selected_dev = daemon.resolve_aranet_device(query)
+                latest_env = daemon.db.get_latest_env_reading(device_name=selected_dev)
                 if latest_env is not None:
                     latest_env = dict(latest_env)
                     latest_env["microclimate_score"] = compute_microclimate_score(
@@ -801,7 +837,16 @@ def make_handler(daemon: SomnusDaemon) -> type[BaseHTTPRequestHandler]:
                         float(latest_env["temp_f"]),
                         int(latest_env["humidity_pct"]),
                     )
-                self._send_json(HTTPStatus.OK, {"ok": True, "found": len(found), "latest": latest_env})
+                self._send_json(
+                    HTTPStatus.OK,
+                    {
+                        "ok": True,
+                        "found": len(found),
+                        "selected_device": selected_dev or "",
+                        "devices": daemon.db.list_env_devices(),
+                        "latest": latest_env,
+                    },
+                )
                 return
 
             if path == "/api/v1/notes":
@@ -871,11 +916,25 @@ def make_handler(daemon: SomnusDaemon) -> type[BaseHTTPRequestHandler]:
                         self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "invalid_target_wake"})
                         return
                     daemon.cfg["target_wake"] = str(body["target_wake"]).strip()
+                if "aranet4_device" in body:
+                    raw_ar_dev = body["aranet4_device"]
+                    if raw_ar_dev is not None and not isinstance(raw_ar_dev, str):
+                        self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "invalid_aranet4_device"})
+                        return
+                    clean_ar_dev = (raw_ar_dev or "").strip()[:48]
+                    daemon.cfg["aranet4_device"] = clean_ar_dev
+                    daemon.aranet_monitor.preferred_device = clean_ar_dev
+                    if clean_ar_dev:
+                        daemon.db.set_meta("aranet4_primary_device", clean_ar_dev)
+                    else:
+                        daemon.db.set_meta("aranet4_primary_device", "")
                 save_config(daemon.cfg)
                 self._send_json(HTTPStatus.OK, {"ok": True, "config": {
                     "target_sleep_hours": daemon.cfg["target_sleep_hours"],
                     "target_bedtime": daemon.cfg["target_bedtime"],
                     "target_wake": daemon.cfg["target_wake"],
+                    "aranet4_device": daemon.cfg.get("aranet4_device", ""),
+                    "selected_aranet4_device": daemon.resolve_aranet_device() or "",
                 }})
                 return
 

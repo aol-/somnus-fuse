@@ -205,11 +205,22 @@ def scan_aranet4_ble_once(scan_seconds: float = 3.2) -> list[dict[str, Any]]:
 class Aranet4Monitor:
     """Periodic passive BLE poller saving Aranet4 1-minute environmental telemetry into SQLite."""
 
-    def __init__(self, db: SomnusDB, min_poll_interval_sec: int = 55) -> None:
+    def __init__(
+        self,
+        db: SomnusDB,
+        min_poll_interval_sec: int = 55,
+        preferred_device: str | None = None,
+    ) -> None:
         self.db = db
         self.min_poll_interval_sec = max(20, int(min_poll_interval_sec))
+        self.preferred_device = (preferred_device or "").strip()
         self.last_scan_ts = 0
-        self.last_reading: dict[str, Any] | None = db.get_latest_env_reading()
+        sel = self.selected_device()
+        self.last_reading: dict[str, Any] | None = db.get_latest_env_reading(device_name=sel)
+
+    def selected_device(self, override: str | None = None) -> str | None:
+        pref = (override if override is not None else self.preferred_device) or ""
+        return self.db.resolve_primary_env_device(pref.strip() or None)
 
     def step(self, force: bool = False) -> list[dict[str, Any]]:
         now = int(time.time())
@@ -219,9 +230,12 @@ class Aranet4Monitor:
         readings = scan_aranet4_ble_once(scan_seconds=3.2)
         if readings:
             self.db.upsert_env_readings(readings)
-            self.last_reading = readings[-1]
+            sel = self.selected_device()
+            matched = [r for r in readings if sel and r.get("device_name") == sel]
+            chosen = matched[-1] if matched else (self.db.get_latest_env_reading(device_name=sel) or readings[-1])
+            self.last_reading = chosen
             self.db.set_meta("aranet4_last_seen_at", str(now))
-            self.db.set_meta("aranet4_device_name", str(readings[-1].get("device_name", "Aranet4")))
+            self.db.set_meta("aranet4_device_name", str(chosen.get("device_name", "Aranet4")))
         return readings
 
 

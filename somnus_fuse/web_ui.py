@@ -121,23 +121,23 @@ def render_dashboard_html(
       font-family: var(--sans);
       line-height: 1.5;
       min-height: 100vh;
-      padding: 20px 16px 56px;
+      padding: 14px 16px 48px;
     }}
-    .container {{ max-width: 1220px; margin: 0 auto; }}
+    .container {{ max-width: 1296px; margin: 0 auto; }}
     header.topbar {{
       display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center;
-      gap: 14px; padding: 14px 18px; background: rgba(14, 24, 42, 0.88);
-      border: 1px solid var(--border); border-radius: 12px; margin-bottom: 16px;
+      gap: 10px; padding: 11px 16px; background: rgba(14, 24, 42, 0.88);
+      border: 1px solid var(--border); border-radius: 12px; margin-bottom: 13px;
       backdrop-filter: blur(10px);
     }}
-    .brand {{ display: flex; align-items: center; gap: 12px; }}
-    .brand img {{ width: 38px; height: 38px; border-radius: 9px; }}
-    .brand h1 {{ font-size: 1.15rem; font-weight: 700; letter-spacing: -0.01em; }}
-    .brand .sub {{ font-size: 0.76rem; color: var(--muted); font-family: var(--mono); }}
-    .toolbar {{ display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }}
+    .brand {{ display: flex; align-items: center; gap: 11px; }}
+    .brand img {{ width: 36px; height: 36px; border-radius: 9px; }}
+    .brand h1 {{ font-size: 1.12rem; font-weight: 700; letter-spacing: -0.01em; }}
+    .brand .sub {{ font-size: 0.72rem; color: var(--muted); font-family: var(--mono); }}
+    .toolbar {{ display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }}
     .pill {{
-      display: inline-flex; align-items: center; gap: 6px; padding: 5px 10px;
-      border-radius: 999px; font-size: 0.73rem; font-family: var(--mono); font-weight: 600;
+      display: inline-flex; align-items: center; gap: 5px; padding: 4px 9px;
+      border-radius: 999px; font-size: 0.71rem; font-family: var(--mono); font-weight: 600;
       border: 1px solid var(--border); background: var(--bg-elev); color: var(--muted);
     }}
     .pill.ok {{ border-color: rgba(52, 211, 153, 0.45); color: var(--emerald); background: rgba(52, 211, 153, 0.09); }}
@@ -145,9 +145,9 @@ def render_dashboard_html(
     .dot {{ width: 7px; height: 7px; border-radius: 50%; background: currentColor; display: inline-block; }}
     button, select, a.btn {{
       background: var(--card-hi); color: var(--text); border: 1px solid var(--border-hi);
-      padding: 7px 12px; border-radius: 8px; font-size: 0.78rem; font-weight: 600;
+      padding: 6px 10px; border-radius: 8px; font-size: 0.76rem; font-weight: 600;
       cursor: pointer; text-decoration: none; font-family: inherit; transition: all 0.16s;
-      display: inline-flex; align-items: center; gap: 6px;
+      display: inline-flex; align-items: center; gap: 5px;
     }}
     button:hover, select:hover, a.btn:hover {{ border-color: var(--cyan); color: var(--cyan); }}
     .btn-accent {{
@@ -287,62 +287,93 @@ def render_dashboard_html(
 
     .mp-card {{
       background: linear-gradient(180deg, rgba(19, 32, 56, 0.76), rgba(11, 19, 34, 0.96));
-      border: 1px solid rgba(52, 211, 153, 0.52); border-radius: 14px; padding: 16px 18px;
+      border: 1px solid rgba(52, 211, 153, 0.52); border-radius: 14px; padding: 15px 18px;
       box-shadow: 0 0 28px rgba(52, 211, 153, 0.07);
-      display: flex; flex-direction: column; gap: 12px; position: relative; overflow: visible; margin-bottom: 18px;
+      display: flex; flex-direction: column; gap: 9px; position: relative; overflow: hidden; margin-bottom: 16px;
     }}
-    .mp-head {{ display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }}
+    .mp-head {{ display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; min-height: 36px; }}
     .mp-ver {{ font-family: var(--mono); font-size: 0.7rem; color: var(--cyan); letter-spacing: 0.06em; text-transform: uppercase; }}
-    .mp-name {{ font-size: 1.04rem; font-weight: 800; color: #fff; margin-top: 2px; }}
+    .mp-name {{ font-size: 0.95rem; font-weight: 800; color: #fff; margin-top: 2px; }}
+    .mp-head button, .mp-head select {{ padding: 5px 9px; font-size: 0.74rem; }}
+    .psg-ledger-grid {{
+      display: grid; grid-template-columns: repeat(auto-fit, minmax(132px, 1fr)); gap: 8px;
+      font-family: var(--mono); font-size: 0.73rem; font-variant-numeric: tabular-nums;
+    }}
     .psg-ledger-card {{
-      padding: 8px 10px; background: #070d18; border: 1px solid var(--border); border-radius: 8px;
-      cursor: pointer; transition: border-color 0.15s, background 0.15s, box-shadow 0.15s;
+      height: 50px; min-height: 50px; max-height: 50px; padding: 6px 10px;
+      background: #070d18; border: 1px solid var(--border); border-radius: 8px;
+      cursor: pointer; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
+      display: flex; flex-direction: column; justify-content: center; gap: 2px;
+      transition: border-color 0.14s, background 0.14s, box-shadow 0.14s;
     }}
     .psg-ledger-card:hover, .psg-ledger-card.active {{
       border-color: var(--cyan); background: #0b1629; box-shadow: 0 0 14px rgba(56, 189, 248, 0.18);
     }}
     .psg-layer-bar {{
-      display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px;
+      display: flex; justify-content: space-between; align-items: center; flex-wrap: nowrap;
+      gap: 10px; height: 30px; min-height: 30px; max-height: 30px; overflow: hidden;
     }}
-    .psg-chip-group {{ display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }}
+    .psg-chip-group {{
+      display: flex; flex-wrap: nowrap; gap: 6px; align-items: center;
+      overflow-x: auto; overflow-y: hidden; scrollbar-width: none; flex-shrink: 0;
+    }}
+    .psg-chip-group::-webkit-scrollbar {{ display: none; }}
     .psg-chip {{
-      display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 999px;
-      font-family: var(--mono); font-size: 0.72rem; font-weight: 600; cursor: pointer; user-select: none;
+      height: 26px; display: inline-flex; align-items: center; gap: 6px; padding: 0 10px; border-radius: 999px;
+      font-family: var(--mono); font-size: 0.71rem; font-weight: 600; cursor: pointer; user-select: none;
+      white-space: nowrap; flex-shrink: 0;
       background: #081120; border: 1px solid rgba(45, 76, 124, 0.65); color: var(--muted);
-      transition: all 0.14s ease;
+      transition: border-color 0.14s ease, background 0.14s ease, color 0.14s ease;
     }}
-    .psg-chip:hover {{ border-color: var(--cyan); color: #fff; transform: translateY(-1px); }}
+    .psg-chip:hover {{ border-color: var(--cyan); color: #fff; }}
     .psg-chip.on {{
       background: rgba(19, 36, 64, 0.95); border-color: var(--chip-col, var(--cyan)); color: #fff;
       box-shadow: 0 0 12px rgba(56, 189, 248, 0.13);
     }}
     .psg-chip .sw {{ width: 8px; height: 8px; border-radius: 50%; background: var(--chip-col, var(--cyan)); flex-shrink: 0; }}
-    .psg-live-readout {{
-      font-family: var(--mono); font-size: 0.72rem; color: var(--muted); padding: 4px 10px;
-      background: rgba(7, 13, 24, 0.85); border: 1px solid rgba(29, 49, 82, 0.75); border-radius: 7px;
-      min-height: 26px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+    .psg-filter-hint {{
+      font-family: var(--mono); font-size: 0.68rem; color: var(--muted);
+      white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+      font-variant-numeric: tabular-nums; text-align: right; min-width: 0; flex: 1 1 auto;
+    }}
+    .psg-docked-hud {{
+      display: grid;
+      grid-template-columns: 1.20fr 1.33fr 1.15fr 1.16fr 1.10fr 1.14fr 1.04fr 0.88fr;
+      gap: 6px; height: 52px; min-height: 52px; max-height: 52px; padding: 5px 6px;
+      background: linear-gradient(180deg, rgba(8, 15, 28, 0.97), rgba(6, 11, 21, 0.99));
+      border: 1px solid rgba(45, 76, 124, 0.72); border-radius: 9px;
+      font-family: var(--mono); font-variant-numeric: tabular-nums; overflow: hidden;
+    }}
+    @media (max-width: 980px) {{
+      .psg-docked-hud {{
+        grid-template-columns: repeat(4, minmax(0, 1fr));
+        height: 98px; min-height: 98px; max-height: 98px;
+      }}
+    }}
+    .psg-hud-cell {{
+      display: flex; flex-direction: column; justify-content: center; gap: 1px;
+      padding: 3px 7px; border-radius: 6px; border: 1px solid rgba(29, 49, 82, 0.5);
+      background: rgba(11, 20, 36, 0.68); min-width: 0; height: 40px; overflow: hidden;
+      transition: border-color 0.12s, background 0.12s, opacity 0.12s;
+    }}
+    .psg-hud-cell.spotlight {{
+      background: rgba(56, 189, 248, 0.15);
+      border-color: var(--cell-accent, var(--cyan));
+      box-shadow: inset 0 0 10px rgba(56, 189, 248, 0.13);
+    }}
+    .psg-hud-cell.pinned {{
+      background: rgba(56, 189, 248, 0.16); border-color: var(--cyan); cursor: pointer;
+    }}
+    .psg-hud-cell.dimmed {{ opacity: 0.38; }}
+    .psg-hud-lbl {{
+      font-size: 0.6rem; line-height: 1.15; letter-spacing: 0.04em; text-transform: uppercase;
+      color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    }}
+    .psg-hud-val {{
+      font-size: 0.72rem; line-height: 1.25; font-weight: 700; color: #fff;
+      white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
     }}
     .psg-plot-wrap {{ position: relative; width: 100%; user-select: none; }}
-    .psg-tooltip {{
-      position: absolute; z-index: 60; pointer-events: none; min-width: 248px; max-width: 320px;
-      background: rgba(6, 12, 24, 0.96); border: 1px solid rgba(56, 189, 248, 0.58);
-      border-radius: 11px; padding: 10px 12px; box-shadow: 0 16px 42px rgba(0, 0, 0, 0.82), 0 0 18px rgba(56, 189, 248, 0.16);
-      backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px);
-      font-family: var(--mono); font-size: 0.73rem; color: var(--text); display: none;
-    }}
-    .psg-tt-hdr {{
-      display: flex; justify-content: space-between; align-items: center; gap: 8px;
-      padding-bottom: 6px; margin-bottom: 6px; border-bottom: 1px solid rgba(45, 76, 124, 0.55);
-    }}
-    .psg-tt-row {{
-      display: flex; justify-content: space-between; align-items: baseline; gap: 10px;
-      padding: 2.5px 5px; border-radius: 5px; line-height: 1.38;
-    }}
-    .psg-tt-row.spotlight {{
-      background: rgba(56, 189, 248, 0.15); outline: 1px solid rgba(56, 189, 248, 0.42);
-    }}
-    .psg-tt-lbl {{ color: var(--muted); white-space: nowrap; }}
-    .psg-tt-val {{ color: #fff; font-weight: 700; text-align: right; }}
     details.classic-drawer > summary {{
       cursor: pointer; list-style: none; padding: 11px 16px; border-radius: 10px;
       background: var(--card); border: 1px solid var(--border); font-family: var(--mono);
@@ -407,15 +438,16 @@ def render_dashboard_html(
           <div class="mp-ver" id="psgSourceBadge">CLINICAL BATHYMETRIC POLYSOMNOGRAM &bull; LOADING TELEMETRY</div>
           <div class="mp-name">Nightly Sleep Architecture, Cough Disruption &amp; Bedroom Microclimate</div>
         </div>
-        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
-          <button type="button" id="btnPrevNight" title="Older night" aria-label="Older night" style="padding:6px 10px;font-family:var(--mono);">&lsaquo;</button>
+        <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;">
+          <select id="aranetDeviceSelect" aria-label="Aranet4 room sensor" title="Active Aranet4 room sensor" style="display:none;max-width:248px;font-family:var(--mono);font-size:0.73rem;"></select>
+          <button type="button" id="btnPrevNight" title="Older night" aria-label="Older night" style="padding:5px 9px;font-family:var(--mono);">&lsaquo;</button>
           <select id="studioNightSelect" aria-label="Night selector"></select>
-          <button type="button" id="btnNextNight" title="Newer night" aria-label="Newer night" style="padding:6px 10px;font-family:var(--mono);">&rsaquo;</button>
+          <button type="button" id="btnNextNight" title="Newer night" aria-label="Newer night" style="padding:5px 9px;font-family:var(--mono);">&rsaquo;</button>
           <button type="button" id="btnStudioUnit">°F / °C</button>
           <button type="button" id="btnStudioAnnotate">✎ Note / Override</button>
         </div>
       </div>
-      <div id="primaryPsgBody" style="display:flex;flex-direction:column;gap:10px;"></div>
+      <div id="primaryPsgBody" style="display:flex;flex-direction:column;gap:8px;"></div>
     </section>
 
     <details class="classic-drawer" id="classicDrawer">
@@ -695,16 +727,55 @@ def render_dashboard_html(
     let currentStatus = null;
     let currentEnvHistory = null;
     let selectedNightDate = null;
+    let selectedAranetDevice = '';
     let useCelsius = safeGetStorage('somnus_use_celsius') === '1';
+
+    function syncAranetDeviceSelector(st, rep, envHist) {{
+      const sel = document.getElementById('aranetDeviceSelect');
+      if (!sel) return;
+      const rawDevs = (st && st.aranet4 && Array.isArray(st.aranet4.devices))
+        ? st.aranet4.devices
+        : ((envHist && Array.isArray(envHist.devices))
+          ? envHist.devices
+          : ((rep && rep.environment && Array.isArray(rep.environment.devices)) ? rep.environment.devices : []));
+      if (!rawDevs || rawDevs.length <= 1) {{
+        sel.style.display = 'none';
+        return;
+      }}
+      const activeDev = selectedAranetDevice
+        || (st && st.aranet4 && st.aranet4.selected_device)
+        || (envHist && envHist.selected_device)
+        || (rep && rep.environment && rep.environment.selected_device)
+        || (rep && rep.config && rep.config.aranet4_device)
+        || '';
+      sel.style.display = 'inline-flex';
+      sel.innerHTML = rawDevs.map(d => {{
+        const name = typeof d === 'string' ? d : String(d.device_name || d.name || '');
+        if (!name) return '';
+        let meta = '';
+        if (d && typeof d === 'object' && d.avg_temp_f != null && Number.isFinite(Number(d.avg_temp_f))) {{
+          const tf = Number(d.avg_temp_f);
+          meta = useCelsius ? ` (${{((tf - 32) * 5 / 9).toFixed(1)}}°C)` : ` (${{tf.toFixed(1)}}°F)`;
+        }} else if (d && typeof d === 'object' && d.count != null) {{
+          meta = ` (${{d.count}})`;
+        }}
+        const isSel = name === activeDev;
+        const safeVal = name.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
+        const safeTxt = (`🌿 ${{name}}${{meta}}`).replace(/&/g, '&amp;').replace(/</g, '&lt;');
+        return `<option value="${{safeVal}}" ${{isSel ? 'selected' : ''}}>${{safeTxt}}</option>`;
+      }}).join('');
+    }}
 
     async function fetchStatusFast() {{
       try {{
-        const stRes = await fetch(withTokenUrl('/api/v1/status'), {{ headers: apiHeaders() }});
+        const devQ = selectedAranetDevice ? `?device=${{encodeURIComponent(selectedAranetDevice)}}` : '';
+        const stRes = await fetch(withTokenUrl(`/api/v1/status${{devQ}}`), {{ headers: apiHeaders() }});
         if (stRes.ok) {{
           const st = await stRes.json();
           currentStatus = st;
           renderStatus(st);
           renderRecentEvents(st);
+          syncAranetDeviceSelector(st, currentReport, currentEnvHistory);
         }}
       }} catch (e) {{}}
     }}
@@ -713,9 +784,10 @@ def render_dashboard_html(
       fetchStatusFast();
       const days = document.getElementById('daysSelect').value || 14;
       const envHours = document.getElementById('envHoursSelect').value || 72;
+      const devParam = selectedAranetDevice ? `&device=${{encodeURIComponent(selectedAranetDevice)}}` : '';
       const [repRes, envRes] = await Promise.all([
-        fetch(withTokenUrl(`/api/v1/report?days=${{days}}`), {{ headers: apiHeaders() }}),
-        fetch(withTokenUrl(`/api/v1/aranet/history?hours=${{envHours}}`), {{ headers: apiHeaders() }})
+        fetch(withTokenUrl(`/api/v1/report?days=${{days}}${{devParam}}`), {{ headers: apiHeaders() }}),
+        fetch(withTokenUrl(`/api/v1/aranet/history?hours=${{envHours}}${{devParam}}`), {{ headers: apiHeaders() }})
       ]);
       if (repRes.status === 401 && REMOTE_TOTP_GATE) {{
         lockRemotePortal('Session expired — enter 6-digit code to unlock.');
@@ -726,6 +798,7 @@ def render_dashboard_html(
       const envHist = envRes.ok ? await envRes.json() : null;
       currentReport = rep;
       currentEnvHistory = envHist;
+      syncAranetDeviceSelector(currentStatus, rep, envHist);
       const validNights = (rep.nights || []).filter(n => n.sleep_start_mod != null);
       if (!selectedNightDate || !validNights.some(n => n.night_date === selectedNightDate)) {{
         selectedNightDate = validNights.length ? validNights[validNights.length - 1].night_date : null;
@@ -1289,14 +1362,31 @@ def render_dashboard_html(
     }}
 
     function stageMeta(st, hasOverride) {{
-      if (st === 'deep_stillness') return {{ yNorm: 0.88, col: '#34d399', lbl: 'Deep', full: 'Deep Stillness', bucket: 'Deep' }};
+      if (st === 'deep_stillness') return {{ yNorm: 0.91, col: '#34d399', lbl: 'Deep', full: 'Deep Stillness', bucket: 'Deep' }};
       if (st === 'light_sleep') return {{ yNorm: 0.64, col: '#60a5fa', lbl: 'Light', full: 'Light Sleep', bucket: 'Light' }};
-      if (st === 'restless') return {{ yNorm: 0.38, col: '#fbbf24', lbl: 'Restless', full: 'Restless / Toss-Turn', bucket: 'Restless' }};
-      if (st === 'awake_cough') return {{ yNorm: 0.16, col: '#fb7185', lbl: 'Cough', full: 'Awake — Cough / Respiratory', bucket: 'Disrupted' }};
-      if (st === 'awake_device') return {{ yNorm: 0.10, col: '#c084fc', lbl: 'Awake', full: 'Awake — Device Active', bucket: 'Disrupted' }};
+      if (st === 'restless') return {{ yNorm: 0.36, col: '#fbbf24', lbl: 'Restless', full: 'Restless / Toss-Turn', bucket: 'Restless' }};
+      if (st === 'awake_cough') return {{ yNorm: 0.13, col: '#fb7185', lbl: 'Cough', full: 'Awake — Cough / Resp', bucket: 'Disrupted' }};
+      if (st === 'awake_device') return {{ yNorm: 0.07, col: '#c084fc', lbl: 'Awake', full: 'Awake — Device Active', bucket: 'Disrupted' }};
       return hasOverride
-        ? {{ yNorm: 0.44, col: '#fb7185', lbl: 'Flu/Disrupted', full: 'Symptom / Illness Override', bucket: 'Disrupted' }}
-        : {{ yNorm: 0.62, col: '#38bdf8', lbl: 'Quiet Sleep', full: 'Quiet Sleep (PC+Phone Idle)', bucket: 'Light' }};
+        ? {{ yNorm: 0.42, col: '#fb7185', lbl: 'Flu/Disrupted', full: 'Symptom / Illness Override', bucket: 'Disrupted' }}
+        : {{ yNorm: 0.64, col: '#38bdf8', lbl: 'Quiet Sleep', full: 'Quiet Sleep (PC+Phone Idle)', bucket: 'Light' }};
+    }}
+
+    function smoothSeries3(arr) {{
+      return arr.map((v, idx) => {{
+        if (v == null || !Number.isFinite(v)) return null;
+        let sum = 0, wSum = 0;
+        const weights = [0.25, 0.50, 0.25];
+        for (let d = -1; d <= 1; d++) {{
+          const nv = arr[idx + d];
+          if (nv != null && Number.isFinite(nv)) {{
+            const w = weights[d + 1];
+            sum += nv * w;
+            wSum += w;
+          }}
+        }}
+        return wSum > 0 ? (sum / wSum) : v;
+      }});
     }}
 
     // Interactive layer selection ('all' shows every value; or Set of specific layer keys to inspect certain values)
@@ -1333,6 +1423,8 @@ def render_dashboard_html(
       const badgeEl = document.getElementById('psgSourceBadge');
       if (!bodyEl || !sel) return;
 
+      syncAranetDeviceSelector(st, rep, envHist);
+
       const valid = [...(rep.nights || [])].filter(n => n.sleep_start_mod != null).reverse();
       sel.innerHTML = valid.map(n =>
         `<option value="${{n.night_date}}" ${{n.night_date === selectedNightDate ? 'selected' : ''}}>${{n.night_date}} (${{n.weekday}}) — ${{fmtDur(n.net_sleep_minutes)}}</option>`
@@ -1341,7 +1433,12 @@ def render_dashboard_html(
       const vm = buildStudioViewModel(rep, envHist, st);
       if (badgeEl) {{
         const nightTag = vm.night && vm.night.night_date ? `${{vm.night.night_date}} (${{vm.night.weekday || ''}})` : 'LIVE';
-        badgeEl.textContent = `CLINICAL BATHYMETRIC POLYSOMNOGRAM • ${{nightTag}} • ${{vm.envSourceLabel.toUpperCase()}}`;
+        const activeSensor = (st && st.aranet4 && st.aranet4.selected_device)
+          || (envHist && envHist.selected_device)
+          || (rep && rep.environment && rep.environment.selected_device)
+          || '';
+        const sensorSuffix = activeSensor ? ` • ${{activeSensor.toUpperCase()}}` : ` • ${{vm.envSourceLabel.toUpperCase()}}`;
+        badgeEl.textContent = `CLINICAL BATHYMETRIC POLYSOMNOGRAM • ${{nightTag}}${{sensorSuffix}}`;
       }}
 
       const prevBtn = document.getElementById('btnPrevNight');
@@ -1354,9 +1451,15 @@ def render_dashboard_html(
         if (vm.night && vm.night.night_date) openNoteModal(vm.night);
       }};
 
-      const W = 900, H = 256, padL = 56, padR = 140, topY = 30, botY = 214;
-      const plotW = W - padL - padR, plotH = botY - topY;
-      const bins = vm.bins.length ? vm.bins : [{{ hhmm: '23:00', end_hhmm: '23:05', stage: 'unverified_quiet', coughs: 0 }}];
+      // 2-Lane Stratified Polysomnogram Geometry (locked aspect ratio, zero waveform collision)
+      const W = 960, H = 324, padL = 68, padR = 156;
+      const plotW = W - padL - padR;
+      const crownTop = 26, crownBase = 45;
+      const lane1Top = 48, lane1Bot = 156, lane1H = lane1Bot - lane1Top;
+      const divY = 170;
+      const lane2Top = 184, lane2Bot = 292, lane2H = lane2Bot - lane2Top;
+
+      const bins = vm.bins.length ? vm.bins : [{{ hhmm: '23:00', end_hhmm: '23:05', in_window: true, stage: 'unverified_quiet', coughs: 0 }}];
       const step = plotW / bins.length;
       const hasBio = Boolean(vm.g && vm.g.has_biometrics) || bins.some(b => b.has_ep);
 
@@ -1368,17 +1471,17 @@ def render_dashboard_html(
         : (vm.hasOverride ? `Illness Override (${{vm.night.waso_minutes || 0}}m)` : `${{vm.night.waso_minutes || 0}}m WASO (${{vm.night.awakenings || 0}}x)`);
       const respCol = (vm.hasCough && (vm.g.cough_total || 0) > 0) || vm.hasOverride ? 'var(--coral)' : 'var(--text)';
 
-      // Interactive hoverable top ledger cards (mouseover reveals full breakdown & spotlights matching graph layer!)
-      const ledger = `<div id="psgLedgerGrid" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(126px,1fr));gap:8px;font-family:var(--mono);font-size:0.74rem;">` +
-        `<div class="psg-ledger-card" data-ledger="window" data-spot="sleep"><span style="color:var(--muted)">SLEEP WINDOW</span><br><strong style="color:#fff">${{vm.night.sleep_start_hhmm || '--:--'}} &rarr; ${{vm.night.wake_hhmm || '--:--'}}</strong></div>` +
-        `<div class="psg-ledger-card" data-ledger="net" data-spot="sleep"><span style="color:var(--muted)">NET SLEEP / EFF</span><br><strong style="color:var(--emerald)">${{fmtDur(vm.night.net_sleep_minutes)}} (${{Math.round(vm.night.sleep_efficiency_pct || 100)}}%)</strong></div>` +
-        `<div class="psg-ledger-card" data-ledger="resp" data-spot="cough"><span style="color:var(--muted)">RESP / CONTINUITY</span><br><strong style="color:${{respCol}}">${{respTxt}}</strong></div>` +
-        (vm.hasAir ? `<div class="psg-ledger-card" data-ledger="co2" data-spot="co2"><span style="color:var(--muted)">CO₂ MEAN / PEAK</span><br><strong style="color:var(--cyan)">${{vm.curCo2}} / ${{vm.peakCo2}} ppm</strong></div>` +
-          `<div class="psg-ledger-card" data-ledger="climate" data-spot="climate"><span style="color:var(--muted)">MICROCLIMATE</span><br><strong style="color:var(--amber)">${{vm.tempTxt}} &bull; ${{vm.curRh}}% RH</strong></div>` : '') +
-        `<div class="psg-ledger-card" data-ledger="score" data-spot="all"><span style="color:var(--muted)">HABIT SCORE</span><br><strong style="color:var(--emerald)">${{vm.sleepScore != null ? vm.sleepScore + '/100' : '--'}}${{sriVal}}</strong></div>` +
+      // 1. Locked-height Top Instrument Ledger cards
+      const ledger = `<div id="psgLedgerGrid" class="psg-ledger-grid">` +
+        `<div class="psg-ledger-card" data-ledger="window" data-spot="sleep"><span style="color:var(--muted);font-size:0.65rem;">SLEEP WINDOW</span><strong style="color:#fff">${{vm.night.sleep_start_hhmm || '--:--'}} &rarr; ${{vm.night.wake_hhmm || '--:--'}}</strong></div>` +
+        `<div class="psg-ledger-card" data-ledger="net" data-spot="sleep"><span style="color:var(--muted);font-size:0.65rem;">NET SLEEP / EFF</span><strong style="color:var(--emerald)">${{fmtDur(vm.night.net_sleep_minutes)}} (${{Math.round(vm.night.sleep_efficiency_pct || 100)}}%)</strong></div>` +
+        `<div class="psg-ledger-card" data-ledger="resp" data-spot="cough"><span style="color:var(--muted);font-size:0.65rem;">RESP / CONTINUITY</span><strong style="color:${{respCol}}">${{respTxt}}</strong></div>` +
+        (vm.hasAir ? `<div class="psg-ledger-card" data-ledger="co2" data-spot="co2"><span style="color:var(--muted);font-size:0.65rem;">CO₂ MEAN / PEAK</span><strong style="color:var(--cyan)">${{vm.curCo2}} / ${{vm.peakCo2}} ppm</strong></div>` +
+          `<div class="psg-ledger-card" data-ledger="climate" data-spot="climate"><span style="color:var(--muted);font-size:0.65rem;">MICROCLIMATE</span><strong style="color:var(--amber)">${{vm.tempTxt}} &bull; ${{vm.curRh}}% RH</strong></div>` : '') +
+        `<div class="psg-ledger-card" data-ledger="score" data-spot="all"><span style="color:var(--muted);font-size:0.65rem;">HABIT SCORE</span><strong style="color:var(--emerald)">${{vm.sleepScore != null ? vm.sleepScore + '/100' : '--'}}${{sriVal}}</strong></div>` +
         `</div>`;
 
-      // Interactive signal filter bar: hover to spotlight a single layer; click to display certain or all values!
+      // 2. Locked-height single-line Signal Filter Chips Row (flex-wrap: nowrap — NEVER wraps or bounces!)
       const chipDefs = [
         ['all', '✦ All Values', '#38bdf8', true],
         ['sleep', 'Sleep Stage', '#60a5fa', true],
@@ -1394,104 +1497,216 @@ def render_dashboard_html(
         return `<button type="button" class="psg-chip ${{isOn ? 'on' : ''}}" data-layer="${{k}}" style="--chip-col:${{col}}"><span class="sw"></span>${{lbl}}</button>`;
       }}).join('');
 
-      const defaultReadout = `Hover across graph for all synchronized 5-min values • Hover or click any signal pill, ledger box, or stage bar to isolate certain values`;
+      const defaultHint = psgSelectedLayers.has('all')
+        ? 'Scrub graph • Click bin to pin • Click pill or bar to solo'
+        : `Soloing ${{psgSelectedLayers.size}} layer(s) • Click "All Values" for full stack`;
       const layerBar = `<div class="psg-layer-bar">` +
         `<div class="psg-chip-group" id="psgChipGroup">${{chipsHtml}}</div>` +
-        `<div class="psg-live-readout" id="psgLiveReadout">${{defaultReadout}}</div>` +
+        `<div class="psg-filter-hint" id="psgFilterHint">${{defaultHint}}</div>` +
         `</div>`;
 
-      // Precompute coordinates & ranges for every trace
+      // 3. Locked-height Docked Telemetry Inspector Strip (8 tabular cells, zero occlusion, 0.0px layout shift!)
+      const hudCellSpecs = [
+        ['time', 'NIGHT SUMMARY', '#38bdf8'],
+        ['sleep', 'SLEEP STAGE', '#60a5fa'],
+        ['cough', 'COUGHS / PEAK dB', '#fb7185'],
+        ['motion', 'MOTION / LUX', '#c084fc'],
+        ['co2', 'CO₂ AIR', '#34d399'],
+        ['temp', 'TEMP (°F / °C)', '#fbbf24'],
+        ['rh', 'HUMIDITY %', '#38bdf8'],
+        ['hpa', 'BAROMETER', '#cbd5e1']
+      ];
+      const dockedHudHtml = `<div class="psg-docked-hud" id="psgDockedHud">` +
+        hudCellSpecs.map(([k, lbl, col], idx) =>
+          `<div class="psg-hud-cell" id="psgHudCell${{idx}}" data-hud-key="${{k}}" style="--cell-accent:${{col}}">` +
+            `<span class="psg-hud-lbl" id="psgHudLbl${{idx}}">${{lbl}}</span>` +
+            `<span class="psg-hud-val" id="psgHudVal${{idx}}">--</span>` +
+          `</div>`
+        ).join('') +
+        `</div>`;
+
+      // Precompute coordinates, 3-bin visual smoothing & ranges for Lower Lane traces
       const envValid = vm.alignedEnv.filter(Boolean);
-      const co2Vals = envValid.map(x => x.co2);
-      const loC = co2Vals.length ? Math.min(420, ...co2Vals) : 420;
-      const hiC = co2Vals.length ? Math.max(1150, ...co2Vals) : 1150;
+      const co2Vals = envValid.map(x => x.co2).filter(v => Number.isFinite(v));
+      const loC = co2Vals.length ? Math.min(440, Math.min(...co2Vals) - 30) : 420;
+      const hiC = co2Vals.length ? Math.max(1050, Math.max(...co2Vals) + 40) : 1100;
 
       const tfVals = envValid.map(x => x.tf).filter(v => Number.isFinite(v));
-      const loTf = tfVals.length ? Math.min(60.0, ...tfVals) - 1.0 : 59.0;
-      const hiTf = tfVals.length ? Math.max(73.0, ...tfVals) + 1.0 : 75.0;
+      const loTf = tfVals.length ? Math.min(58.0, Math.min(...tfVals) - 1.2) : 58.0;
+      const hiTf = tfVals.length ? Math.max(72.0, Math.max(...tfVals) + 1.2) : 74.0;
+
+      const rhVals = envValid.map(x => x.rh).filter(v => Number.isFinite(v));
+      const loRh = rhVals.length ? Math.min(25, Math.min(...rhVals) - 4) : 25;
+      const hiRh = rhVals.length ? Math.max(62, Math.max(...rhVals) + 4) : 65;
 
       const motVals = bins.map(b => Number(b.motion_mg || 0));
       const hiMot = Math.max(25.0, ...motVals);
 
-      let svg = `<svg id="psgMainSvg" viewBox="0 0 ${{W}} ${{H}}" style="width:100%;height:auto;background:#060c17;border-radius:10px;border:1px solid rgba(45,76,124,0.48);display:block;touch-action:pan-y;">` +
-        `<defs><linearGradient id="psgDepth" x1="0" y1="0" x2="0" y2="1">` +
-        `<stop offset="0%" stop-color="#fb7185" stop-opacity="0.42"/>` +
-        `<stop offset="45%" stop-color="#60a5fa" stop-opacity="0.32"/>` +
-        `<stop offset="100%" stop-color="#34d399" stop-opacity="0.58"/>` +
-        `</linearGradient></defs>`;
+      // Gentle 3-bin centered smoothing for visual trajectories (HUD always displays exact raw bin values!)
+      const smCo2Arr = smoothSeries3(vm.alignedEnv.map(e => (e && Number.isFinite(e.co2)) ? e.co2 : null));
+      const smTfArr = smoothSeries3(vm.alignedEnv.map(e => (e && Number.isFinite(e.tf)) ? e.tf : null));
+      const smRhArr = smoothSeries3(vm.alignedEnv.map(e => (e && Number.isFinite(e.rh)) ? e.rh : null));
+      const smMotArr = smoothSeries3(bins.map(b => hasBio ? Number(b.motion_mg || 0) : null));
 
-      for (let k = 0; k <= 4; k++) {{
-        const gy = topY + (plotH * k) / 4;
-        svg += `<line x1="${{padL}}" y1="${{gy.toFixed(1)}}" x2="${{padL + plotW}}" y2="${{gy.toFixed(1)}}" stroke="#13223a" stroke-width="1"/>`;
-      }}
-      [['WAKE', topY + 8, '#c084fc'], ['REM/REST', topY + plotH * 0.36, '#fbbf24'], ['LIGHT', topY + plotH * 0.66, '#60a5fa'], ['DEEP', botY - 4, '#34d399']].forEach(([l, y, c]) => {{
-        svg += `<text x="${{padL - 8}}" y="${{y.toFixed(1)}}" fill="${{c}}" font-size="9.5" font-family="monospace" text-anchor="end">${{l}}</text>`;
+      // Determine in-window bins for coherent stage sparkbar accounting (exclude pre-onset/post-wake padding!)
+      const hasTaggedWindow = bins.some(b => b.in_window === true);
+      const isBinInWin = b => hasTaggedWindow ? (b.in_window !== false) : true;
+      let firstInIdx = -1, lastInIdx = -1;
+      bins.forEach((b, idx) => {{
+        if (isBinInWin(b)) {{
+          if (firstInIdx < 0) firstInIdx = idx;
+          lastInIdx = idx;
+        }}
       }});
 
-      let areaPts = [`${{padL}},${{topY}}`];
+      let svg = `<svg id="psgMainSvg" viewBox="0 0 ${{W}} ${{H}}" style="width:100%;height:auto;background:#060c17;border-radius:10px;border:1px solid rgba(45,76,124,0.48);display:block;touch-action:pan-y;">` +
+        `<defs>` +
+        `<linearGradient id="psgDepth" x1="0" y1="0" x2="0" y2="1">` +
+          `<stop offset="0%" stop-color="#fb7185" stop-opacity="0.38"/>` +
+          `<stop offset="46%" stop-color="#60a5fa" stop-opacity="0.30"/>` +
+          `<stop offset="100%" stop-color="#34d399" stop-opacity="0.56"/>` +
+        `</linearGradient>` +
+        `<linearGradient id="psgCo2Fill" x1="0" y1="0" x2="0" y2="1">` +
+          `<stop offset="0%" stop-color="#34d399" stop-opacity="0.16"/>` +
+          `<stop offset="100%" stop-color="#34d399" stop-opacity="0.01"/>` +
+        `</linearGradient>` +
+        `<pattern id="psgOutWinHatch" width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">` +
+          `<rect width="8" height="8" fill="rgba(4, 9, 18, 0.58)"/>` +
+          `<line x1="0" y1="0" x2="0" y2="8" stroke="rgba(136, 160, 196, 0.14)" stroke-width="2"/>` +
+        `</pattern>` +
+        `</defs>`;
+
+      // Upper Lane background & stage gridlines
+      svg += `<rect x="${{padL}}" y="${{lane1Top}}" width="${{plotW}}" height="${{lane1H}}" fill="rgba(10, 19, 35, 0.42)" rx="3"/>`;
+      svg += `<text x="${{padL - 8}}" y="${{(crownTop + 12).toFixed(1)}}" fill="#fb7185" opacity="0.82" font-size="8" font-family="monospace" text-anchor="end">COUGHS</text>`;
+      [
+        ['WAKE', lane1Top + 0.09 * lane1H, '#c084fc'],
+        ['REM/REST', lane1Top + 0.36 * lane1H, '#fbbf24'],
+        ['LIGHT', lane1Top + 0.64 * lane1H, '#60a5fa'],
+        ['DEEP', lane1Top + 0.91 * lane1H, '#34d399']
+      ].forEach(([l, gy, c]) => {{
+        svg += `<line x1="${{padL}}" y1="${{gy.toFixed(1)}}" x2="${{padL + plotW}}" y2="${{gy.toFixed(1)}}" stroke="#13223a" stroke-width="1"/>`;
+        svg += `<text x="${{padL - 8}}" y="${{(gy + 3).toFixed(1)}}" fill="${{c}}" font-size="9" font-family="monospace" text-anchor="end">${{l}}</text>`;
+      }});
+
+      // Stratified Lane Divider Band ("MICROCLIMATE & ACTIGRAPHY")
+      const rx = padL + plotW + 14;
+      const barMaxW = W - rx - 14;
+      svg += `<line x1="12" y1="${{divY}}" x2="${{W - 12}}" y2="${{divY}}" stroke="#1a2f4e" stroke-width="1"/>` +
+             `<rect x="${{padL}}" y="${{divY - 7}}" width="148" height="14" rx="4" fill="#081222" stroke="#1e365a" stroke-width="0.8"/>` +
+             `<text x="${{padL + 74}}" y="${{divY + 2.8}}" fill="#7dd3fc" font-size="7.8" font-weight="700" font-family="monospace" letter-spacing="0.4" text-anchor="middle">MICROCLIMATE &amp; ACTIGRAPHY</text>` +
+             `<rect x="${{rx}}" y="${{divY - 7}}" width="${{barMaxW}}" height="14" rx="4" fill="#081222" stroke="#1e365a" stroke-width="0.8"/>` +
+             `<text x="${{(rx + barMaxW / 2).toFixed(1)}}" y="${{divY + 2.8}}" fill="#88a0c4" font-size="7.8" font-weight="700" font-family="monospace" letter-spacing="0.4" text-anchor="middle">OVERNIGHT RANGES</text>`;
+
+      // Lower Lane background, optimal comfort band & reference guides
+      svg += `<rect x="${{padL}}" y="${{lane2Top}}" width="${{plotW}}" height="${{lane2H}}" fill="rgba(9, 17, 31, 0.55)" rx="3"/>`;
+      const optBandTop = lane2Top + lane2H * 0.30;
+      const optBandH = lane2H * 0.42;
+      svg += `<rect x="${{padL}}" y="${{optBandTop.toFixed(1)}}" width="${{plotW}}" height="${{optBandH.toFixed(1)}}" fill="#34d399" opacity="0.04"/>`;
+      for (let k = 0; k <= 3; k++) {{
+        const gy = lane2Top + (lane2H * k) / 3;
+        svg += `<line x1="${{padL}}" y1="${{gy.toFixed(1)}}" x2="${{padL + plotW}}" y2="${{gy.toFixed(1)}}" stroke="#122038" stroke-width="1"/>`;
+      }}
+      if (vm.hasAir) {{
+        const y800 = lane2Bot - ((Math.min(hiC, Math.max(loC, 800)) - loC) / Math.max(100, hiC - loC)) * lane2H;
+        svg += `<line x1="${{padL}}" y1="${{y800.toFixed(1)}}" x2="${{padL + plotW}}" y2="${{y800.toFixed(1)}}" stroke="#34d399" stroke-opacity="0.22" stroke-dasharray="3 4" stroke-width="1"/>`;
+        svg += `<text x="${{padL - 8}}" y="${{(lane2Top + 8).toFixed(1)}}" fill="#34d399" opacity="0.85" font-size="8.5" font-family="monospace" text-anchor="end">${{Math.round(hiC)}}p</text>`;
+        svg += `<text x="${{padL - 8}}" y="${{(lane2Top + lane2H * 0.5 + 3).toFixed(1)}}" fill="#fbbf24" opacity="0.85" font-size="8.5" font-family="monospace" text-anchor="end">${{vm.fmtTempVal(66.0, 18.9)}}</text>`;
+        svg += `<text x="${{padL - 8}}" y="${{(lane2Bot - 2).toFixed(1)}}" fill="#38bdf8" opacity="0.85" font-size="8.5" font-family="monospace" text-anchor="end">${{Math.round(loRh)}}%RH</text>`;
+      }} else {{
+        svg += `<text x="${{padL - 8}}" y="${{(lane2Top + lane2H * 0.5 + 3).toFixed(1)}}" fill="#c084fc" font-size="8.5" font-family="monospace" text-anchor="end">MOTION</text>`;
+      }}
+
+      let areaPts = [`${{padL}},${{lane1Top}}`];
       let linePts = [];
+      let stageCapsHtml = '';
       let coughTicks = '';
       let stageColsHtml = '';
+      let outWinRectsHtml = '';
+      let motBarsHtml = '';
       let motPts = [];
       const counts = {{ Deep: 0, Light: 0, Restless: 0, Disrupted: 0 }};
       const stageEnvAcc = {{
-        Deep: {{ min: 0, coughs: 0, co2: [], tf: [], tc: [], rh: [] }},
-        Light: {{ min: 0, coughs: 0, co2: [], tf: [], tc: [], rh: [] }},
-        Restless: {{ min: 0, coughs: 0, co2: [], tf: [], tc: [], rh: [] }},
-        Disrupted: {{ min: 0, coughs: 0, co2: [], tf: [], tc: [], rh: [] }}
+        Deep: {{ min: 0, coughs: 0, mot: [], co2: [], tf: [], tc: [], rh: [], hpa: [] }},
+        Light: {{ min: 0, coughs: 0, mot: [], co2: [], tf: [], tc: [], rh: [], hpa: [] }},
+        Restless: {{ min: 0, coughs: 0, mot: [], co2: [], tf: [], tc: [], rh: [], hpa: [] }},
+        Disrupted: {{ min: 0, coughs: 0, mot: [], co2: [], tf: [], tc: [], rh: [], hpa: [] }}
       }};
       const binGeom = [];
+      let inWinCount = 0;
 
       bins.forEach((b, i) => {{
         const sm = stageMeta(b.stage, vm.hasOverride);
-        counts[sm.bucket]++;
-        const acc = stageEnvAcc[sm.bucket];
-        acc.min += 5;
-        acc.coughs += (b.coughs || 0);
+        const inWin = isBinInWin(b);
         const e = vm.alignedEnv[i];
-        if (e) {{
-          acc.co2.push(e.co2);
-          acc.tf.push(e.tf);
-          acc.tc.push(e.tc);
-          acc.rh.push(e.rh);
+        if (inWin) {{
+          inWinCount++;
+          counts[sm.bucket]++;
+          const acc = stageEnvAcc[sm.bucket];
+          acc.min += 5;
+          acc.coughs += (b.coughs || 0);
+          if (b.has_ep && b.motion_mg != null) acc.mot.push(Number(b.motion_mg));
+          if (e) {{
+            acc.co2.push(e.co2);
+            acc.tf.push(e.tf);
+            acc.tc.push(e.tc);
+            acc.rh.push(e.rh);
+            if (e.hpa) acc.hpa.push(e.hpa);
+          }}
         }}
 
         const x0 = padL + i * step, x1 = x0 + step, xm = x0 + step / 2;
-        const ySleep = topY + sm.yNorm * plotH;
+        const ySleep = lane1Top + sm.yNorm * lane1H;
         areaPts.push(`${{x0.toFixed(1)}},${{ySleep.toFixed(1)}}`, `${{x1.toFixed(1)}},${{ySleep.toFixed(1)}}`);
         linePts.push(`${{x0.toFixed(1)}},${{ySleep.toFixed(1)}}`, `${{x1.toFixed(1)}},${{ySleep.toFixed(1)}}`);
+        stageCapsHtml += `<line x1="${{x0.toFixed(1)}}" y1="${{ySleep.toFixed(1)}}" x2="${{x1.toFixed(1)}}" y2="${{ySleep.toFixed(1)}}" stroke="${{sm.col}}" stroke-width="2.5"/>`;
 
-        // Stage highlight column (illuminated when hovering Deep/Light/Rest/Wake sparkbar)
-        stageColsHtml += `<rect class="psg-stage-col" data-bucket="${{sm.bucket}}" x="${{x0.toFixed(1)}}" y="${{topY}}" width="${{Math.max(1, step).toFixed(1)}}" height="${{plotH}}" fill="${{sm.col}}" opacity="0"/>`;
+        if (inWin) {{
+          stageColsHtml += `<rect class="psg-stage-col" data-bucket="${{sm.bucket}}" x="${{x0.toFixed(1)}}" y="${{lane1Top}}" width="${{Math.max(1, step).toFixed(1)}}" height="${{lane1H}}" fill="${{sm.col}}" opacity="0"/>`;
+        }} else {{
+          outWinRectsHtml += `<rect x="${{x0.toFixed(1)}}" y="${{lane1Top}}" width="${{Math.max(1, step + 0.3).toFixed(1)}}" height="${{lane1H}}" fill="url(#psgOutWinHatch)"/>` +
+                             `<rect x="${{x0.toFixed(1)}}" y="${{lane2Top}}" width="${{Math.max(1, step + 0.3).toFixed(1)}}" height="${{lane2H}}" fill="rgba(4, 9, 18, 0.34)"/>`;
+        }}
 
         let yCough = null;
         if ((b.coughs || 0) > 0) {{
-          yCough = Math.max(4, topY - Math.min(20, 8 + b.coughs * 2.6));
-          coughTicks += `<line x1="${{xm.toFixed(1)}}" y1="${{yCough.toFixed(1)}}" x2="${{xm.toFixed(1)}}" y2="${{topY - 2}}" stroke="#fb7185" stroke-width="2.3"/>` +
-                        `<circle cx="${{xm.toFixed(1)}}" cy="${{yCough.toFixed(1)}}" r="2.5" fill="#fb7185"/>`;
+          const cH = Math.min(crownBase - crownTop, 5 + b.coughs * 1.45);
+          yCough = crownBase - cH;
+          coughTicks += `<line x1="${{xm.toFixed(1)}}" y1="${{yCough.toFixed(1)}}" x2="${{xm.toFixed(1)}}" y2="${{crownBase}}" stroke="#fb7185" stroke-width="2.1"/>` +
+                        `<circle cx="${{xm.toFixed(1)}}" cy="${{yCough.toFixed(1)}}" r="2.3" fill="#fb7185"/>`;
         }}
 
         let yMot = null;
         if (hasBio) {{
-          const mNorm = Math.min(1, Math.max(0, Number(b.motion_mg || 0) / hiMot));
-          yMot = botY - mNorm * (plotH * 0.78);
+          const rawMot = Math.min(1, Math.max(0, Number(b.motion_mg || 0) / hiMot));
+          const smMot = Math.min(1, Math.max(0, Number(smMotArr[i] != null ? smMotArr[i] : (b.motion_mg || 0)) / hiMot));
+          const barH = rawMot * (lane2H * 0.50);
+          yMot = lane2Bot - smMot * (lane2H * 0.50);
+          if (barH > 0.6) {{
+            motBarsHtml += `<rect x="${{(x0 + 0.6).toFixed(1)}}" y="${{(lane2Bot - barH).toFixed(1)}}" width="${{Math.max(1.2, step - 1.2).toFixed(1)}}" height="${{barH.toFixed(1)}}" fill="#c084fc" opacity="0.24" rx="1"/>`;
+          }}
           motPts.push(`${{xm.toFixed(1)}},${{yMot.toFixed(1)}}`);
         }}
 
         let yCo2 = null, yTemp = null, yRh = null;
         if (e) {{
-          yCo2 = botY - ((e.co2 - loC) / Math.max(100, hiC - loC)) * plotH;
-          yTemp = botY - ((e.tf - loTf) / Math.max(4, hiTf - loTf)) * plotH;
-          yRh = botY - ((Math.min(80, Math.max(20, e.rh)) - 20) / 60) * plotH;
+          const cVal = smCo2Arr[i] != null ? smCo2Arr[i] : e.co2;
+          const tVal = smTfArr[i] != null ? smTfArr[i] : e.tf;
+          const rVal = smRhArr[i] != null ? smRhArr[i] : e.rh;
+          yCo2 = lane2Bot - ((cVal - loC) / Math.max(80, hiC - loC)) * (lane2H - 8) - 4;
+          yTemp = lane2Bot - ((tVal - loTf) / Math.max(4, hiTf - loTf)) * (lane2H - 8) - 4;
+          yRh = lane2Bot - ((Math.min(hiRh, Math.max(loRh, rVal)) - loRh) / Math.max(12, hiRh - loRh)) * (lane2H - 8) - 4;
         }}
 
-        binGeom.push({{ i, b, sm, e, x0, x1, xm, ySleep, yCough, yMot, yCo2, yTemp, yRh }});
+        binGeom.push({{ i, b, sm, e, inWin, x0, x1, xm, ySleep, yCough, yMot, yCo2, yTemp, yRh }});
 
-        if (i % Math.max(1, Math.floor(bins.length / 7)) === 0) {{
+        const tickStride = Math.max(1, Math.floor(bins.length / 8));
+        if (i % tickStride === 0) {{
+          svg += `<line x1="${{x0.toFixed(1)}}" y1="${{lane2Bot}}" x2="${{x0.toFixed(1)}}" y2="${{lane2Bot + 4}}" stroke="#2d4c7c" stroke-width="1"/>`;
           svg += `<text x="${{x0.toFixed(1)}}" y="${{H - 12}}" fill="#88a0c4" font-size="9.5" font-family="monospace" text-anchor="middle">${{b.hhmm}}</text>`;
         }}
       }});
-      areaPts.push(`${{(padL + plotW).toFixed(1)}},${{topY}}`);
+      areaPts.push(`${{(padL + plotW).toFixed(1)}},${{lane1Top}}`);
 
       const showSleep = isLayerActive('sleep');
       const showCough = isLayerActive('cough');
@@ -1503,86 +1718,219 @@ def render_dashboard_html(
       svg += `<g id="layerStageCols">${{stageColsHtml}}</g>`;
       svg += `<g class="psg-trace-grp" data-tkey="sleep" style="opacity:${{showSleep ? 1 : 0.08}};transition:opacity 0.16s;">` +
              `<polygon points="${{areaPts.join(' ')}}" fill="url(#psgDepth)"/>` +
-             `<polyline fill="none" stroke="#60a5fa" stroke-width="2.0" points="${{linePts.join(' ')}}"/>` +
+             `<polyline fill="none" stroke="#60a5fa" stroke-width="1.6" opacity="0.85" points="${{linePts.join(' ')}}"/>` +
+             stageCapsHtml +
              `</g>`;
+      if (outWinRectsHtml) {{
+        svg += `<g id="layerOutWinContext" style="pointer-events:none;">${{outWinRectsHtml}}</g>`;
+      }}
+
+      // Subtle vertical ONSET & WAKE window boundary markers
+      if (firstInIdx > 0) {{
+        const ox = (padL + firstInIdx * step).toFixed(1);
+        svg += `<line x1="${{ox}}" y1="22" x2="${{ox}}" y2="${{lane2Bot}}" stroke="#38bdf8" stroke-width="1.1" stroke-dasharray="3 3" opacity="0.65"/>` +
+               `<text x="${{(Number(ox) + 4).toFixed(1)}}" y="15" fill="#38bdf8" font-size="8" font-weight="700" font-family="monospace">ONSET ${{vm.night.sleep_start_hhmm || ''}}</text>`;
+      }}
+      if (lastInIdx >= 0 && lastInIdx < bins.length - 1) {{
+        const wx = (padL + (lastInIdx + 1) * step).toFixed(1);
+        svg += `<line x1="${{wx}}" y1="22" x2="${{wx}}" y2="${{lane2Bot}}" stroke="#34d399" stroke-width="1.1" stroke-dasharray="3 3" opacity="0.65"/>` +
+               `<text x="${{(Number(wx) - 4).toFixed(1)}}" y="15" fill="#34d399" font-size="8" font-weight="700" font-family="monospace" text-anchor="end">WAKE ${{vm.night.wake_hhmm || ''}}</text>`;
+      }}
+
       svg += `<g class="psg-trace-grp" data-tkey="cough" style="opacity:${{showCough ? 1 : 0.08}};transition:opacity 0.16s;">${{coughTicks}}</g>`;
 
+      // Lower Lane Traces: Actigraphy Baseline Bars + Smoothed CO2 / Temp / Humidity
       if (hasBio && motPts.length > 1) {{
-        // Show motion trace prominently when toggled or spotlighted, or subtle violet micro-trace in All mode
-        const baseMotOp = psgSelectedLayers.has('motion') ? 0.95 : (showMotion ? 0.45 : 0.0);
+        const baseMotOp = psgSelectedLayers.has('motion') ? 1.0 : (showMotion ? 0.75 : 0.06);
         svg += `<g class="psg-trace-grp" data-tkey="motion" data-base-op="${{baseMotOp}}" style="opacity:${{baseMotOp}};transition:opacity 0.16s;">` +
-               `<polyline fill="none" stroke="#c084fc" stroke-width="1.5" stroke-dasharray="2 2.5" points="${{motPts.join(' ')}}"/>` +
+               motBarsHtml +
+               `<polyline fill="none" stroke="#c084fc" stroke-width="1.35" opacity="0.85" points="${{motPts.join(' ')}}"/>` +
                `</g>`;
       }}
 
       if (vm.hasAir) {{
-        const cPts = binGeom.filter(g => g.yCo2 != null).map(g => `${{g.xm.toFixed(1)}},${{g.yCo2.toFixed(1)}}`);
+        const cGeom = binGeom.filter(g => g.yCo2 != null);
         const tPts = binGeom.filter(g => g.yTemp != null).map(g => `${{g.xm.toFixed(1)}},${{g.yTemp.toFixed(1)}}`);
         const rPts = binGeom.filter(g => g.yRh != null).map(g => `${{g.xm.toFixed(1)}},${{g.yRh.toFixed(1)}}`);
-        if (cPts.length > 1) {{
+        if (cGeom.length > 1) {{
+          const cPts = cGeom.map(g => `${{g.xm.toFixed(1)}},${{g.yCo2.toFixed(1)}}`);
+          const cArea = `${{cGeom[0].xm.toFixed(1)}},${{lane2Bot}} ` + cPts.join(' ') + ` ${{cGeom[cGeom.length - 1].xm.toFixed(1)}},${{lane2Bot}}`;
           svg += `<g class="psg-trace-grp" data-tkey="co2" style="opacity:${{showCo2 ? 1 : 0.08}};transition:opacity 0.16s;">` +
-                 `<polyline fill="none" stroke="#34d399" stroke-width="2.2" points="${{cPts.join(' ')}}"/>` +
+                 `<polygon points="${{cArea}}" fill="url(#psgCo2Fill)"/>` +
+                 `<polyline fill="none" stroke="#34d399" stroke-width="2.15" points="${{cPts.join(' ')}}"/>` +
                  `</g>`;
         }}
         if (tPts.length > 1) {{
-          const baseTmpOp = psgSelectedLayers.has('temp') ? 1.0 : (showTemp ? 0.82 : 0.08);
+          const baseTmpOp = psgSelectedLayers.has('temp') ? 1.0 : (showTemp ? 0.90 : 0.08);
           svg += `<g class="psg-trace-grp" data-tkey="temp" data-base-op="${{baseTmpOp}}" style="opacity:${{baseTmpOp}};transition:opacity 0.16s;">` +
-                 `<polyline fill="none" stroke="#fbbf24" stroke-width="1.8" points="${{tPts.join(' ')}}"/>` +
+                 `<polyline fill="none" stroke="#fbbf24" stroke-width="1.85" points="${{tPts.join(' ')}}"/>` +
                  `</g>`;
         }}
         if (rPts.length > 1) {{
           svg += `<g class="psg-trace-grp" data-tkey="rh" style="opacity:${{showRh ? 1 : 0.08}};transition:opacity 0.16s;">` +
-                 `<polyline fill="none" stroke="#38bdf8" stroke-width="1.7" stroke-dasharray="4 3" points="${{rPts.join(' ')}}"/>` +
+                 `<polyline fill="none" stroke="#38bdf8" stroke-width="1.65" stroke-dasharray="4 2.5" points="${{rPts.join(' ')}}"/>` +
                  `</g>`;
         }}
       }}
 
-      // Dynamic spotlight right-axis scale overlay (shown when hovering/soloing a specific metric!)
-      svg += `<g id="psgScaleOverlay"></g>`;
+      // Dynamic spotlight right-axis numeric scale overlay
+      svg += `<g id="psgScaleOverlay" style="pointer-events:none;"></g>`;
 
-      // Active mouseover crosshair column, hairline & multi-layer intersection beacons
+      // Continuous 2-lane vertical crosshair + glowing beacons + non-occluding 20px top header timestamp pill
       svg += `<g id="psgCrosshair" style="display:none;pointer-events:none;">` +
-             `<rect id="psgCrossBand" x="0" y="${{topY}}" width="${{Math.max(2, step).toFixed(1)}}" height="${{plotH}}" fill="#38bdf8" opacity="0.11"/>` +
-             `<line id="psgCrossLine" x1="0" y1="${{topY - 6}}" x2="0" y2="${{botY + 4}}" stroke="#7dd3fc" stroke-width="1.3" stroke-dasharray="3 2"/>` +
+             `<rect id="psgCrossBand1" x="0" y="${{lane1Top}}" width="${{Math.max(2, step).toFixed(1)}}" height="${{lane1H}}" fill="#38bdf8" opacity="0.10"/>` +
+             `<rect id="psgCrossBand2" x="0" y="${{lane2Top}}" width="${{Math.max(2, step).toFixed(1)}}" height="${{lane2H}}" fill="#38bdf8" opacity="0.10"/>` +
+             `<line id="psgCrossLine" x1="0" y1="22" x2="0" y2="${{lane2Bot + 2}}" stroke="#7dd3fc" stroke-width="1.25" stroke-dasharray="3 2"/>` +
              `<g id="psgCrossDots"></g>` +
+             `<rect id="psgCrossPillBg" x="0" y="2" width="92" height="20" rx="5" fill="#0b192e" stroke="#38bdf8" stroke-width="1.1"/>` +
+             `<text id="psgCrossPillTxt" x="0" y="15.3" fill="#ffffff" font-size="9" font-weight="700" font-family="monospace" text-anchor="middle"></text>` +
              `</g>`;
 
-      // Transparent plot hit surface for smooth 60fps mouseover & touch scrubbing
-      svg += `<rect id="psgPlotHit" x="${{padL}}" y="4" width="${{plotW}}" height="${{botY + 8}}" fill="transparent" style="cursor:crosshair;"/>`;
+      // Transparent plot hit surface spanning both lanes for smooth 60fps scrubbing
+      svg += `<rect id="psgPlotHit" x="${{padL}}" y="4" width="${{plotW}}" height="${{lane2Bot + 8}}" fill="transparent" style="cursor:crosshair;"/>`;
 
-      // Right-margin stage architecture distribution sparkbars (hoverable to spotlight stage intervals!)
-      const rx = padL + plotW + 16;
-      const barMaxW = W - rx - 14;
-      const totB = Math.max(1, bins.length);
-      [['Deep', 'Deep', counts.Deep, '#34d399'], ['Light', 'Light', counts.Light, '#60a5fa'], ['Rest', 'Restless', counts.Restless, '#fbbf24'], ['Wake', 'Disrupted', counts.Disrupted, '#fb7185']].forEach(([lbl, bucket, cnt, col], idx) => {{
-        const by = topY + 14 + idx * 45;
-        const pct = Math.round((cnt / totB) * 100);
+      // Upper-Right Margin: In-Window Stage Architecture Sparkbars (exact 1m in-window accounting with 5m in-window fallback!)
+      const sm1m = (vm.g && (vm.g.in_window_stage_minutes || vm.g.stage_minutes)) || null;
+      const sm1mTotal = sm1m
+        ? ((sm1m.deep_stillness || 0) + (sm1m.light_sleep || 0) + (sm1m.unverified_quiet || 0) +
+           (sm1m.restless || 0) + (sm1m.awake_cough || 0) + (sm1m.awake_device || 0))
+        : 0;
+      const totInWin = Math.max(1, inWinCount || bins.length);
+      const stageMins = (sm1m && sm1mTotal > 0 && !vm.hasOverride)
+        ? {{
+            Deep: Number(sm1m.deep_stillness || 0),
+            Light: Number((sm1m.light_sleep || 0) + (sm1m.unverified_quiet || 0)),
+            Restless: Number(sm1m.restless || 0),
+            Disrupted: Number((sm1m.awake_cough || 0) + (sm1m.awake_device || 0))
+          }}
+        : {{
+            Deep: counts.Deep * 5,
+            Light: counts.Light * 5,
+            Restless: counts.Restless * 5,
+            Disrupted: counts.Disrupted * 5
+          }};
+      const totStageMin = Math.max(1, stageMins.Deep + stageMins.Light + stageMins.Restless + stageMins.Disrupted);
+      const rawStagePcts = ['Deep', 'Light', 'Restless', 'Disrupted'].map(k => (stageMins[k] / totStageMin) * 100);
+      const flrStagePcts = rawStagePcts.map(v => Math.floor(v));
+      let remPct = 100 - flrStagePcts.reduce((a, b) => a + b, 0);
+      rawStagePcts
+        .map((v, i) => [v - flrStagePcts[i], i])
+        .sort((a, b) => b[0] - a[0])
+        .forEach(([, i]) => {{ if (remPct > 0) {{ flrStagePcts[i]++; remPct--; }} }});
+      const stagePctMap = {{
+        Deep: flrStagePcts[0],
+        Light: flrStagePcts[1],
+        Restless: flrStagePcts[2],
+        Disrupted: flrStagePcts[3]
+      }};
+
+      [['Deep', 'Deep', stageMins.Deep, '#34d399'], ['Light', 'Light', stageMins.Light, '#60a5fa'], ['Rest', 'Restless', stageMins.Restless, '#fbbf24'], ['Wake', 'Disrupted', stageMins.Disrupted, '#fb7185']].forEach(([lbl, bucket, minsVal, col], idx) => {{
+        const by = 38 + idx * 31;
+        const pct = stagePctMap[bucket];
         svg += `<g class="psg-spark-hit" data-bucket="${{bucket}}" data-label="${{lbl}}" data-color="${{col}}" style="cursor:pointer;">` +
-               `<rect x="${{rx - 6}}" y="${{by - 12}}" width="${{barMaxW + 12}}" height="34" rx="6" fill="transparent" class="psg-spark-bg"/>` +
-               `<text x="${{rx}}" y="${{by}}" fill="${{col}}" font-size="9.5" font-weight="700" font-family="monospace">${{lbl}} (${{fmtDur(cnt * 5)}})</text>` +
-               `<text x="${{rx + barMaxW}}" y="${{by}}" fill="${{col}}" font-size="9.5" font-family="monospace" text-anchor="end">${{pct}}%</text>` +
-               `<rect x="${{rx}}" y="${{by + 6}}" width="${{barMaxW}}" height="8.5" rx="4" fill="#111d33"/>` +
-               `<rect x="${{rx}}" y="${{by + 6}}" width="${{Math.max(2, (pct / 100) * barMaxW).toFixed(1)}}" height="8.5" rx="4" fill="${{col}}"/>` +
+               `<rect x="${{rx - 5}}" y="${{by - 11}}" width="${{barMaxW + 10}}" height="28" rx="5" fill="transparent" class="psg-spark-bg"/>` +
+               `<text x="${{rx}}" y="${{by}}" fill="${{col}}" font-size="9" font-weight="700" font-family="monospace">${{lbl}} (${{fmtDur(minsVal)}})</text>` +
+               `<text x="${{rx + barMaxW}}" y="${{by}}" fill="${{col}}" font-size="9" font-family="monospace" text-anchor="end">${{pct}}%</text>` +
+               `<rect x="${{rx}}" y="${{by + 5}}" width="${{barMaxW}}" height="7" rx="3.5" fill="#111d33"/>` +
+               `<rect x="${{rx}}" y="${{by + 5}}" width="${{Math.max(minsVal > 0 ? 2.5 : 0, (pct / 100) * barMaxW).toFixed(1)}}" height="7" rx="3.5" fill="${{col}}"/>` +
                `</g>`;
       }});
+
+      // Lower-Right Margin: Interactive Microclimate & Actigraphy Overnight Range Guides
+      const fmtRngT = tf => useCelsius ? `${{((tf - 32) * 5 / 9).toFixed(1)}}°` : `${{tf.toFixed(1)}}°`;
+      const lane2Guides = [
+        ['co2', 'CO₂', '#34d399', co2Vals.length ? `${{Math.min(...co2Vals)}}–${{Math.max(...co2Vals)}}p` : '--', 'solid'],
+        ['temp', 'Temp', '#fbbf24', tfVals.length ? `${{fmtRngT(Math.min(...tfVals))}}–${{fmtRngT(Math.max(...tfVals))}}` : '--', 'solid'],
+        ['rh', 'RH %', '#38bdf8', rhVals.length ? `${{Math.min(...rhVals)}}–${{Math.max(...rhVals)}}%` : '--', 'dash'],
+        ['motion', 'Mot', '#c084fc', hasBio ? `avg ${{vm.g.avg_motion_mg != null ? vm.g.avg_motion_mg : '0'}}mG` : 'idle', 'bar']
+      ];
+      lane2Guides.forEach(([lKey, lbl, col, rngTxt, styleKind], idx) => {{
+        const gy = lane2Top + 15 + idx * 26;
+        const swSvg = styleKind === 'dash'
+          ? `<line x1="${{rx}}" y1="${{gy - 3}}" x2="${{rx + 12}}" y2="${{gy - 3}}" stroke="${{col}}" stroke-width="2" stroke-dasharray="3 2"/>`
+          : (styleKind === 'bar'
+            ? `<rect x="${{rx + 2}}" y="${{gy - 8}}" width="8" height="8" rx="1.5" fill="${{col}}" opacity="0.65"/>`
+            : `<line x1="${{rx}}" y1="${{gy - 3}}" x2="${{rx + 12}}" y2="${{gy - 3}}" stroke="${{col}}" stroke-width="2.2"/>`);
+        svg += `<g class="psg-lane2-leg" data-layer="${{lKey}}" style="cursor:pointer;">` +
+               `<rect x="${{rx - 5}}" y="${{gy - 13}}" width="${{barMaxW + 10}}" height="22" rx="5" fill="transparent" class="psg-l2-bg"/>` +
+               swSvg +
+               `<text x="${{rx + 16}}" y="${{gy}}" fill="${{col}}" font-size="8.8" font-weight="700" font-family="monospace">${{lbl}}</text>` +
+               `<text x="${{rx + barMaxW}}" y="${{gy}}" fill="#cbd5e1" font-size="8.5" font-family="monospace" text-anchor="end">${{rngTxt}}</text>` +
+               `</g>`;
+      }});
+
       svg += `</svg>`;
 
-      const plotWrap = `<div class="psg-plot-wrap" id="primaryPsgPlotWrap">${{svg}}<div class="psg-tooltip" id="psgTooltip"></div></div>`;
-      bodyEl.innerHTML = ledger + layerBar + plotWrap;
+      const plotWrap = `<div class="psg-plot-wrap" id="primaryPsgPlotWrap">${{svg}}</div>`;
+      bodyEl.innerHTML = ledger + layerBar + dockedHudHtml + plotWrap;
 
-      // Wire interactive mouseover, spotlighting & tooltip handlers
+      // Wire fast 60fps zero-shift HUD scrubbing & spotlight handlers
       const svgEl = document.getElementById('psgMainSvg');
-      const wrapEl = document.getElementById('primaryPsgPlotWrap');
-      const ttEl = document.getElementById('psgTooltip');
       const crossEl = document.getElementById('psgCrosshair');
-      const crossBand = document.getElementById('psgCrossBand');
+      const crossBand1 = document.getElementById('psgCrossBand1');
+      const crossBand2 = document.getElementById('psgCrossBand2');
       const crossLine = document.getElementById('psgCrossLine');
       const crossDots = document.getElementById('psgCrossDots');
-      const readoutEl = document.getElementById('psgLiveReadout');
+      const crossPillBg = document.getElementById('psgCrossPillBg');
+      const crossPillTxt = document.getElementById('psgCrossPillTxt');
+      const hintEl = document.getElementById('psgFilterHint');
       const scaleOv = document.getElementById('psgScaleOverlay');
       const hitEl = document.getElementById('psgPlotHit');
 
+      const hudRefs = hudCellSpecs.map(([k], idx) => ({{
+        key: k,
+        cell: document.getElementById(`psgHudCell${{idx}}`),
+        lbl: document.getElementById(`psgHudLbl${{idx}}`),
+        val: document.getElementById(`psgHudVal${{idx}}`)
+      }}));
+
       const avgArr = arr => arr.length ? (arr.reduce((a, b) => a + b, 0) / arr.length) : null;
+
+      function updateHudStrip(items, spotlightKeys, isPinned) {{
+        const spotSet = new Set(Array.isArray(spotlightKeys) ? spotlightKeys : (spotlightKeys ? [spotlightKeys] : []));
+        items.forEach((it, idx) => {{
+          const ref = hudRefs[idx];
+          if (!ref || !ref.cell) return;
+          ref.lbl.textContent = it.lbl;
+          ref.lbl.style.color = it.lblCol || 'var(--muted)';
+          ref.val.textContent = it.val;
+          ref.val.style.color = it.col || '#ffffff';
+          const activeLayer = ref.key === 'time' || ref.key === 'hpa' || isLayerActive(ref.key);
+          ref.cell.classList.toggle('spotlight', spotSet.has(ref.key));
+          ref.cell.classList.toggle('pinned', Boolean(isPinned && idx === 0));
+          ref.cell.classList.toggle('dimmed', !activeLayer && !spotSet.has(ref.key));
+        }});
+      }}
+
+      function renderDefaultSummaryHud(spotKey) {{
+        const n = vm.night || {{}};
+        const rhGrade = vm.curRh == null ? '' : (vm.curRh < 40 ? 'Dry' : (vm.curRh <= 55 ? 'Ideal' : 'Humid'));
+        const soloKey = (!psgSelectedLayers.has('all') && psgSelectedLayers.size === 1) ? Array.from(psgSelectedLayers)[0] : null;
+        const effSpot = spotKey || soloKey;
+        updateHudStrip([
+          {{ lbl: 'NIGHT SUMMARY', val: `${{n.sleep_start_hhmm || '--:--'}} → ${{n.wake_hhmm || '--:--'}}`, col: '#ffffff' }},
+          {{ lbl: 'SLEEP STAGE', val: `${{fmtDur(n.net_sleep_minutes)}} (${{Math.round(n.sleep_efficiency_pct || 100)}}% eff)`, col: '#34d399' }},
+          {{ lbl: 'COUGHS / NOISE', val: vm.hasCough ? `${{vm.g.cough_total || 0}} (${{vm.g.coughs_per_hour || 0}}/h)` : `${{n.waso_minutes || 0}}m WASO`, col: (vm.g.cough_total || 0) > 0 ? '#fb7185' : '#94a3b8' }},
+          {{ lbl: 'MOTION / LUX', val: hasBio ? `${{vm.g.avg_motion_mg != null ? vm.g.avg_motion_mg : '0'}} mG${{vm.g.dark_room_pct != null ? ' • ' + Math.round(vm.g.dark_room_pct) + '% dark' : ''}}` : 'PC+Phone Idle', col: '#c084fc' }},
+          {{ lbl: 'CO₂ AIR', val: vm.hasAir ? `${{vm.curCo2}} avg / ${{vm.peakCo2}} pk` : '--', col: (vm.curCo2 != null && vm.curCo2 < 1000) ? '#34d399' : '#fbbf24' }},
+          {{ lbl: 'TEMP (°F / °C)', val: vm.curTf != null ? `${{vm.curTf.toFixed(1)}}°F / ${{vm.curTc.toFixed(1)}}°C` : '--', col: (vm.curTf != null && vm.curTf >= 63.0 && vm.curTf <= 68.5) ? '#34d399' : '#fbbf24' }},
+          {{ lbl: 'HUMIDITY %', val: vm.curRh != null ? `${{vm.curRh}}% RH (${{rhGrade}})` : '--', col: (vm.curRh != null && vm.curRh >= 40 && vm.curRh <= 55) ? '#38bdf8' : '#fb7185' }},
+          {{ lbl: 'BAROMETER', val: vm.curHpa ? `${{vm.curHpa.toFixed(1)}} hPa` : '--', col: '#cbd5e1' }}
+        ], effSpot === 'climate' ? ['temp', 'rh'] : effSpot, false);
+        hintEl.textContent = defaultHint;
+        hintEl.style.color = 'var(--muted)';
+      }}
+
+      // Click on Cell 0 when pinned to unpin quickly
+      if (hudRefs[0] && hudRefs[0].cell) {{
+        hudRefs[0].cell.addEventListener('click', () => {{
+          if (psgPinnedBinIdx != null) {{
+            psgPinnedBinIdx = null;
+            crossEl.style.display = 'none';
+            renderDefaultSummaryHud(null);
+          }}
+        }});
+      }}
 
       function applySpotlight(spotKey) {{
         psgHoverSpotlight = spotKey;
@@ -1590,7 +1938,11 @@ def render_dashboard_html(
         const stageCols = svgEl.querySelectorAll('.psg-stage-col');
         scaleOv.innerHTML = '';
 
-        if (!spotKey || spotKey === 'all') {{
+        const effectiveKey = (!spotKey && !psgSelectedLayers.has('all') && psgSelectedLayers.size === 1)
+          ? Array.from(psgSelectedLayers)[0]
+          : spotKey;
+
+        if (!effectiveKey || effectiveKey === 'all') {{
           stageCols.forEach(r => r.setAttribute('opacity', '0'));
           grps.forEach(g => {{
             const k = g.dataset.tkey;
@@ -1600,167 +1952,175 @@ def render_dashboard_html(
           return;
         }}
 
-        if (spotKey.startsWith('stage:')) {{
-          const targetBucket = spotKey.slice(6);
-          grps.forEach(g => {{ g.style.opacity = g.dataset.tkey === 'sleep' ? '0.92' : '0.18'; }});
+        if (effectiveKey.startsWith('stage:')) {{
+          const targetBucket = effectiveKey.slice(6);
+          grps.forEach(g => {{ g.style.opacity = g.dataset.tkey === 'sleep' ? '0.94' : '0.16'; }});
           stageCols.forEach(r => {{
-            r.setAttribute('opacity', r.dataset.bucket === targetBucket ? '0.26' : '0');
+            r.setAttribute('opacity', r.dataset.bucket === targetBucket ? '0.28' : '0');
           }});
           return;
         }}
 
         stageCols.forEach(r => r.setAttribute('opacity', '0'));
-        const matchSet = spotKey === 'climate' ? new Set(['temp', 'rh']) : new Set([spotKey]);
+        const matchSet = effectiveKey === 'climate' ? new Set(['temp', 'rh']) : new Set([effectiveKey]);
         grps.forEach(g => {{
-          g.style.opacity = matchSet.has(g.dataset.tkey) ? '1' : '0.12';
+          g.style.opacity = matchSet.has(g.dataset.tkey) ? '1' : '0.10';
         }});
 
-        // Render dedicated Y-axis scale ticks on right edge of plot for the spotlighted metric
+        // Render dedicated Y-axis numeric scale ticks inside the active lane for the spotlighted metric
         const rxAxis = padL + plotW - 4;
         let ticks = [];
-        if (spotKey === 'co2' && vm.hasAir) {{
+        if (effectiveKey === 'co2' && vm.hasAir) {{
+          const yOfC = v => lane2Bot - ((v - loC) / Math.max(80, hiC - loC)) * (lane2H - 8) - 4;
           ticks = [
-            [botY - ((loC - loC) / Math.max(100, hiC - loC)) * plotH, `${{Math.round(loC)}} ppm`, '#34d399'],
-            [botY - ((Math.min(hiC, Math.max(loC, 800)) - loC) / Math.max(100, hiC - loC)) * plotH, '800 ideal', '#34d399'],
-            [botY - ((hiC - loC) / Math.max(100, hiC - loC)) * plotH, `${{Math.round(hiC)}} ppm`, '#fbbf24']
+            [yOfC(loC), `${{Math.round(loC)}} ppm`, '#34d399'],
+            [yOfC(Math.min(hiC, Math.max(loC, 800))), '800 ideal', '#34d399'],
+            [yOfC(hiC), `${{Math.round(hiC)}} ppm`, '#fbbf24']
           ];
-        }} else if ((spotKey === 'temp' || spotKey === 'climate') && vm.hasAir) {{
+        }} else if ((effectiveKey === 'temp' || effectiveKey === 'climate') && vm.hasAir) {{
           const fmtAxisT = tf => useCelsius ? `${{((tf - 32) * 5 / 9).toFixed(1)}}°C` : `${{tf.toFixed(1)}}°F`;
+          const yOfT = v => lane2Bot - ((v - loTf) / Math.max(4, hiTf - loTf)) * (lane2H - 8) - 4;
           ticks = [
-            [botY, fmtAxisT(loTf), '#fbbf24'],
-            [botY - ((66.0 - loTf) / Math.max(4, hiTf - loTf)) * plotH, `${{fmtAxisT(66.0)}} ideal`, '#34d399'],
-            [topY + 8, fmtAxisT(hiTf), '#fbbf24']
+            [yOfT(loTf), fmtAxisT(loTf), '#fbbf24'],
+            [yOfT(Math.min(hiTf, Math.max(loTf, 66.0))), `${{fmtAxisT(66.0)}} ideal`, '#34d399'],
+            [yOfT(hiTf), fmtAxisT(hiTf), '#fbbf24']
           ];
-        }} else if (spotKey === 'rh' && vm.hasAir) {{
+        }} else if (effectiveKey === 'rh' && vm.hasAir) {{
+          const yOfR = v => lane2Bot - ((v - loRh) / Math.max(12, hiRh - loRh)) * (lane2H - 8) - 4;
           ticks = [
-            [botY, '20% RH', '#fb7185'],
-            [botY - ((45 - 20) / 60) * plotH, '45% ideal', '#34d399'],
-            [topY + 8, '80% RH', '#38bdf8']
+            [yOfR(loRh), `${{Math.round(loRh)}}% RH`, '#fb7185'],
+            [yOfR(Math.min(hiRh, Math.max(loRh, 45))), '45% ideal', '#34d399'],
+            [yOfR(hiRh), `${{Math.round(hiRh)}}% RH`, '#38bdf8']
           ];
-        }} else if (spotKey === 'motion' && hasBio) {{
+        }} else if (effectiveKey === 'motion' && hasBio) {{
           ticks = [
-            [botY, '0 mG (still)', '#34d399'],
-            [botY - plotH * 0.39, `${{(hiMot * 0.5).toFixed(0)}} mG`, '#c084fc'],
-            [botY - plotH * 0.78, `${{hiMot.toFixed(0)}} mG`, '#c084fc']
+            [lane2Bot - 4, '0 mG still', '#34d399'],
+            [lane2Bot - lane2H * 0.25, `${{(hiMot * 0.5).toFixed(0)}} mG`, '#c084fc'],
+            [lane2Bot - lane2H * 0.50, `${{hiMot.toFixed(0)}} mG`, '#c084fc']
+          ];
+        }} else if (effectiveKey === 'cough') {{
+          const maxC = Math.max(1, ...bins.map(b => b.coughs || 0));
+          ticks = [
+            [crownTop + 4, `Peak ${{maxC}}/5m`, '#fb7185'],
+            [lane1Top + 0.13 * lane1H, 'Cough wake', '#fb7185']
           ];
         }}
         scaleOv.innerHTML = ticks.map(([y, txt, col]) =>
-          `<rect x="${{rxAxis - 70}}" y="${{(y - 9).toFixed(1)}}" width="72" height="13" rx="3" fill="rgba(6,12,23,0.88)" stroke="${{col}}" stroke-width="0.7"/>` +
-          `<text x="${{rxAxis - 2}}" y="${{y.toFixed(1)}}" fill="${{col}}" font-size="8.5" font-family="monospace" text-anchor="end">${{txt}}</text>`
+          `<line x1="${{padL}}" y1="${{y.toFixed(1)}}" x2="${{rxAxis - 72}}" y2="${{y.toFixed(1)}}" stroke="${{col}}" stroke-opacity="0.22" stroke-dasharray="3 3" stroke-width="0.9"/>` +
+          `<rect x="${{rxAxis - 70}}" y="${{(y - 8.5).toFixed(1)}}" width="72" height="13" rx="3" fill="rgba(6,12,23,0.92)" stroke="${{col}}" stroke-width="0.75"/>` +
+          `<text x="${{rxAxis - 3}}" y="${{(y + 0.5).toFixed(1)}}" fill="${{col}}" font-size="8.3" font-family="monospace" text-anchor="end">${{txt}}</text>`
         ).join('');
       }}
 
-      function positionTooltip(clientX, clientY) {{
-        const rect = wrapEl.getBoundingClientRect();
-        const relX = clientX - rect.left;
-        const relY = clientY - rect.top;
-        ttEl.style.display = 'block';
-        const tw = ttEl.offsetWidth || 268;
-        const th = ttEl.offsetHeight || 150;
-        let left = relX + 16;
-        if (left + tw > rect.width - 8) left = Math.max(6, relX - tw - 16);
-        let top = relY - th * 0.45;
-        if (top < 6) top = 6;
-        if (top + th > rect.height - 6) top = Math.max(6, rect.height - th - 6);
-        ttEl.style.left = `${{left.toFixed(0)}}px`;
-        ttEl.style.top = `${{top.toFixed(0)}}px`;
-      }}
-
-      function showBinHover(idx, svgY, clientX, clientY) {{
+      function showBinHover(idx, svgY) {{
         const g = binGeom[Math.max(0, Math.min(binGeom.length - 1, idx))];
         if (!g) return;
         crossEl.style.display = 'block';
-        crossBand.setAttribute('x', g.x0.toFixed(1));
+        crossBand1.setAttribute('x', g.x0.toFixed(1));
+        crossBand2.setAttribute('x', g.x0.toFixed(1));
         crossLine.setAttribute('x1', g.xm.toFixed(1));
         crossLine.setAttribute('x2', g.xm.toFixed(1));
 
-        // Find closest plotted curve to cursor Y so hovering directly on a specific trace spotlights its row!
-        const candidates = [];
-        if (showSleep) candidates.push(['sleep', g.ySleep, g.sm.col]);
-        if (showCough && g.yCough != null) candidates.push(['cough', g.yCough, '#fb7185']);
-        if (showMotion && g.yMot != null) candidates.push(['motion', g.yMot, '#c084fc']);
-        if (showCo2 && g.yCo2 != null) candidates.push(['co2', g.yCo2, '#34d399']);
-        if (showTemp && g.yTemp != null) candidates.push(['temp', g.yTemp, '#fbbf24']);
-        if (showRh && g.yRh != null) candidates.push(['rh', g.yRh, '#38bdf8']);
+        const endHhmm = g.b.end_hhmm || '';
+        const pillSpan = endHhmm ? `${{g.b.hhmm}}→${{endHhmm}}` : g.b.hhmm;
+        const isPinned = psgPinnedBinIdx != null;
+        const pillLabel = (isPinned ? '📌 ' : '') + pillSpan;
+        const pillW = isPinned ? 104 : 88;
+        const pillX = Math.max(padL, Math.min(padL + plotW - pillW, g.xm - pillW / 2));
+        crossPillBg.setAttribute('x', pillX.toFixed(1));
+        crossPillBg.setAttribute('width', String(pillW));
+        crossPillBg.setAttribute('stroke', isPinned ? '#34d399' : '#38bdf8');
+        crossPillTxt.setAttribute('x', (pillX + pillW / 2).toFixed(1));
+        crossPillTxt.textContent = pillLabel;
 
-        let nearestKey = null;
-        let bestDist = 26; // within 26 SVG units (~25px) of a curve point -> spotlight that specific value
-        candidates.forEach(([k, cy]) => {{
-          const d = Math.abs(svgY - cy);
-          if (d < bestDist) {{ bestDist = d; nearestKey = k; }}
-        }});
+        // Collect all active curve beacons across both lanes; match nearest curve within the cursor's lane!
+        const allDots = [];
+        if (showSleep) allDots.push(['sleep', g.ySleep, g.sm.col, 1]);
+        if (showCough && g.yCough != null) allDots.push(['cough', g.yCough, '#fb7185', 1]);
+        if (showMotion && g.yMot != null) allDots.push(['motion', g.yMot, '#c084fc', 2]);
+        if (showCo2 && g.yCo2 != null) allDots.push(['co2', g.yCo2, '#34d399', 2]);
+        if (showTemp && g.yTemp != null) allDots.push(['temp', g.yTemp, '#fbbf24', 2]);
+        if (showRh && g.yRh != null) allDots.push(['rh', g.yRh, '#38bdf8', 2]);
 
-        crossDots.innerHTML = candidates.map(([k, cy, col]) => {{
+        const cursorLane = svgY <= divY ? 1 : 2;
+        let nearestKey = (!psgSelectedLayers.has('all') && psgSelectedLayers.size === 1)
+          ? Array.from(psgSelectedLayers)[0]
+          : null;
+        if (!nearestKey) {{
+          let bestDist = 34;
+          allDots.forEach(([k, cy, , ln]) => {{
+            if (ln !== cursorLane) return;
+            const d = Math.abs(svgY - cy);
+            if (d < bestDist) {{ bestDist = d; nearestKey = k; }}
+          }});
+        }}
+
+        crossDots.innerHTML = allDots.map(([k, cy, col]) => {{
           const isNear = k === nearestKey;
-          return (isNear ? `<circle cx="${{g.xm.toFixed(1)}}" cy="${{cy.toFixed(1)}}" r="8" fill="none" stroke="${{col}}" stroke-width="1.6" opacity="0.85"/>` : '') +
-                 `<circle cx="${{g.xm.toFixed(1)}}" cy="${{cy.toFixed(1)}}" r="${{isNear ? 4.6 : 3.5}}" fill="${{col}}" stroke="#060c17" stroke-width="1.3"/>`;
+          return (isNear ? `<circle cx="${{g.xm.toFixed(1)}}" cy="${{cy.toFixed(1)}}" r="7.5" fill="none" stroke="${{col}}" stroke-width="1.6" opacity="0.9"/>` : '') +
+                 `<circle cx="${{g.xm.toFixed(1)}}" cy="${{cy.toFixed(1)}}" r="${{isNear ? 4.4 : 3.3}}" fill="${{col}}" stroke="#060c17" stroke-width="1.25"/>`;
         }}).join('');
 
-        // Build rows for all active layers (either ALL values by default, or the CERTAIN toggled layers!)
-        const endHhmm = g.b.end_hhmm || '';
-        const timeSpan = endHhmm ? `${{g.b.hhmm}} &rarr; ${{endHhmm}}` : g.b.hhmm;
-        const elapsedMin = g.i * 5;
-        let rows = '';
-        const addRow = (key, label, valHtml) => {{
-          const cls = key === nearestKey ? 'psg-tt-row spotlight' : 'psg-tt-row';
-          rows += `<div class="${{cls}}"><span class="psg-tt-lbl">${{label}}</span><span class="psg-tt-val">${{valHtml}}</span></div>`;
-        }};
+        // Populate locked-height 8-cell Docked Telemetry Inspector Strip with exact raw bin values
+        const timeSpan = endHhmm ? `${{g.b.hhmm}} → ${{endHhmm}}` : g.b.hhmm;
+        const relBins = firstInIdx >= 0 ? (g.i - firstInIdx) : g.i;
+        const sliceLbl = isPinned
+          ? '📌 PINNED (UNPIN)'
+          : (g.inWin ? `TIME SLICE (+${{fmtDur(Math.max(0, relBins * 5))}})` : (g.i < firstInIdx ? 'PRE-ONSET CONTEXT' : 'POST-WAKE CONTEXT'));
 
-        if (showSleep) {{
-          addRow('sleep', 'Sleep Stage', `<span style="color:${{g.sm.col}}">${{g.sm.full}}</span>`);
-        }}
-        if (showCough) {{
-          const cCnt = g.b.coughs || 0;
-          const dbPart = (g.b.has_ep && g.b.peak_db != null && g.b.peak_db > -64) ? ` &bull; ${{g.b.peak_db.toFixed(1)}} dB` : '';
-          const cCol = cCnt > 0 ? '#fb7185' : '#94a3b8';
-          addRow('cough', 'Coughs / Peak', `<span style="color:${{cCol}}">${{cCnt}} in 5m${{dbPart}}</span>`);
-        }}
-        if (showMotion) {{
-          const mTxt = g.b.has_ep ? `${{Number(g.b.motion_mg || 0).toFixed(1)}} mG` : 'No bedside epoch';
-          const luxTxt = (g.b.has_ep && g.b.lux != null && g.b.lux >= 0) ? ` &bull; ${{Number(g.b.lux).toFixed(1)}} lx` : '';
-          addRow('motion', 'Motion / Light', `<span style="color:#c084fc">${{mTxt}}${{luxTxt}}</span>`);
-        }}
+        const stageVal = g.inWin ? g.sm.full : (g.i < firstInIdx ? `Pre-Bed (${{g.sm.lbl}})` : `Post-Wake (${{g.sm.lbl}})`);
+        const stageCol = g.inWin ? g.sm.col : '#94a3b8';
+
+        const cCnt = g.b.coughs || 0;
+        const dbPart = (g.b.has_ep && g.b.peak_db != null && g.b.peak_db > -64) ? ` • ${{g.b.peak_db.toFixed(1)}} dB` : '';
+        const coughVal = `${{cCnt}} in 5m${{dbPart}}`;
+        const coughCol = cCnt > 0 ? '#fb7185' : '#94a3b8';
+
+        const motVal = g.b.has_ep
+          ? `${{Number(g.b.motion_mg || 0).toFixed(1)}} mG${{(g.b.lux != null && g.b.lux >= 0) ? ' • ' + Number(g.b.lux).toFixed(1) + ' lx' : ''}}`
+          : 'No bedside epoch';
+        const motCol = g.b.has_ep ? '#c084fc' : '#64748b';
+
+        let co2Val = '--', co2Col = '#64748b', tempVal = '--', tempCol = '#64748b', rhVal = '--', rhCol = '#64748b', hpaVal = '--';
         if (g.e) {{
-          if (showCo2) {{
-            const cTag = g.e.co2 < 800 ? 'Optimal' : (g.e.co2 < 1000 ? 'Good' : 'Elevated');
-            const cCol = g.e.co2 < 1000 ? '#34d399' : '#fbbf24';
-            addRow('co2', 'CO₂ Air', `<span style="color:${{cCol}}">${{g.e.co2}} ppm (${{cTag}})</span>`);
-          }}
-          if (showTemp) {{
-            const tBoth = `${{g.e.tf.toFixed(1)}}°F / ${{g.e.tc.toFixed(1)}}°C`;
-            const tCol = (g.e.tf >= 63.0 && g.e.tf <= 68.5) ? '#34d399' : '#fbbf24';
-            addRow('temp', 'Temperature', `<span style="color:${{tCol}}">${{tBoth}}</span>`);
-          }}
-          if (showRh) {{
-            const rTag = g.e.rh < 40 ? 'Dry' : (g.e.rh <= 55 ? 'Ideal' : 'Humid');
-            const rCol = (g.e.rh >= 40 && g.e.rh <= 55) ? '#38bdf8' : (g.e.rh < 40 ? '#fb7185' : '#fbbf24');
-            addRow('rh', 'Humidity', `<span style="color:${{rCol}}">${{g.e.rh}}% RH (${{rTag}})</span>`);
-          }}
-          if (psgSelectedLayers.has('all') && g.e.hpa) {{
-            addRow('hpa', 'Barometer', `<span style="color:#cbd5e1">${{g.e.hpa.toFixed(1)}} hPa</span>`);
-          }}
+          const cTag = g.e.co2 < 800 ? 'Optimal' : (g.e.co2 < 1000 ? 'Good' : 'Elevated');
+          co2Val = `${{g.e.co2}} ppm (${{cTag}})`;
+          co2Col = g.e.co2 < 1000 ? '#34d399' : '#fbbf24';
+          tempVal = `${{g.e.tf.toFixed(1)}}°F / ${{g.e.tc.toFixed(1)}}°C`;
+          tempCol = (g.e.tf >= 63.0 && g.e.tf <= 68.5) ? '#34d399' : '#fbbf24';
+          const rTag = g.e.rh < 40 ? 'Dry' : (g.e.rh <= 55 ? 'Ideal' : 'Humid');
+          rhVal = `${{g.e.rh}}% RH (${{rTag}})`;
+          rhCol = (g.e.rh >= 40 && g.e.rh <= 55) ? '#38bdf8' : (g.e.rh < 40 ? '#fb7185' : '#fbbf24');
+          hpaVal = g.e.hpa ? `${{g.e.hpa.toFixed(1)}} hPa` : '--';
         }}
 
-        const pinHint = psgPinnedBinIdx != null
-          ? `<div style="margin-top:6px;padding-top:5px;border-top:1px dashed rgba(56,189,248,0.35);font-size:0.67rem;color:var(--cyan);">📌 Pinned @ ${{g.b.hhmm}} &bull; Click plot to unpin</div>`
-          : (!psgSelectedLayers.has('all')
-            ? `<div style="margin-top:5px;font-size:0.66rem;color:var(--muted);">Showing ${{psgSelectedLayers.size}} selected layer(s) &bull; Click "All Values" for full stack</div>`
-            : '');
+        updateHudStrip([
+          {{ lbl: sliceLbl, lblCol: isPinned ? 'var(--cyan)' : 'var(--muted)', val: timeSpan, col: isPinned ? '#38bdf8' : '#ffffff' }},
+          {{ lbl: 'SLEEP STAGE', val: stageVal, col: stageCol }},
+          {{ lbl: 'COUGHS / PEAK dB', val: coughVal, col: coughCol }},
+          {{ lbl: 'MOTION / LUX', val: motVal, col: motCol }},
+          {{ lbl: 'CO₂ AIR', val: co2Val, col: co2Col }},
+          {{ lbl: 'TEMP (°F / °C)', val: tempVal, col: tempCol }},
+          {{ lbl: 'HUMIDITY %', val: rhVal, col: rhCol }},
+          {{ lbl: 'BAROMETER', val: hpaVal, col: '#cbd5e1' }}
+        ], nearestKey, isPinned);
 
-        ttEl.innerHTML =
-          `<div class="psg-tt-hdr">` +
-            `<strong style="color:#fff;font-size:0.78rem;">⏱ ${{timeSpan}}</strong>` +
-            `<span style="color:var(--muted);font-size:0.68rem;">+${{fmtDur(elapsedMin)}}</span>` +
-          `</div>` +
-          rows + pinHint;
+        if (isPinned) {{
+          hintEl.textContent = `📌 Pinned ${{timeSpan}} — click chart or pinned cell to unpin`;
+          hintEl.style.color = 'var(--cyan)';
+        }} else {{
+          hintEl.textContent = defaultHint;
+          hintEl.style.color = 'var(--muted)';
+        }}
+      }}
 
-        positionTooltip(clientX, clientY);
-
-        // Also mirror a crisp 1-line summary into the readout bar
-        const airSummary = g.e ? ` &bull; <span style="color:#34d399">${{g.e.co2}} ppm</span> &bull; <span style="color:#fbbf24">${{vm.fmtTempVal(g.e.tf, g.e.tc)}}</span> &bull; <span style="color:#38bdf8">${{g.e.rh}}% RH</span>` : '';
-        readoutEl.innerHTML = `<strong style="color:#fff">${{timeSpan}}</strong> <span style="color:${{g.sm.col}}">${{g.sm.lbl}}</span>` +
-          ((g.b.coughs || 0) > 0 ? ` &bull; <span style="color:#fb7185">${{g.b.coughs}} coughs</span>` : '') +
-          airSummary;
+      // Initialize HUD strip & scale overlay cleanly on render
+      applySpotlight(null);
+      if (psgPinnedBinIdx != null && psgPinnedBinIdx < binGeom.length) {{
+        showBinHover(psgPinnedBinIdx, lane1Top + lane1H * 0.5);
+      }} else {{
+        psgPinnedBinIdx = null;
+        renderDefaultSummaryHud(null);
       }}
 
       function eventToBinAndY(ev) {{
@@ -1771,174 +2131,202 @@ def render_dashboard_html(
         const sx = (pt.clientX - rect.left) * scaleX;
         const sy = (pt.clientY - rect.top) * scaleY;
         const idx = Math.max(0, Math.min(bins.length - 1, Math.floor((sx - padL) / step)));
-        return {{ idx, sy, clientX: pt.clientX, clientY: pt.clientY }};
+        return {{ idx, sy }};
       }}
 
       hitEl.addEventListener('mousemove', (ev) => {{
         if (psgPinnedBinIdx != null) return;
-        const {{ idx, sy, clientX, clientY }} = eventToBinAndY(ev);
-        showBinHover(idx, sy, clientX, clientY);
+        const {{ idx, sy }} = eventToBinAndY(ev);
+        showBinHover(idx, sy);
       }});
       hitEl.addEventListener('touchstart', (ev) => {{
         psgPinnedBinIdx = null;
-        const {{ idx, sy, clientX, clientY }} = eventToBinAndY(ev);
-        showBinHover(idx, sy, clientX, clientY);
+        const {{ idx, sy }} = eventToBinAndY(ev);
+        showBinHover(idx, sy);
       }}, {{ passive: true }});
       hitEl.addEventListener('touchmove', (ev) => {{
-        const {{ idx, sy, clientX, clientY }} = eventToBinAndY(ev);
-        showBinHover(idx, sy, clientX, clientY);
+        const {{ idx, sy }} = eventToBinAndY(ev);
+        showBinHover(idx, sy);
       }}, {{ passive: true }});
       hitEl.addEventListener('click', (ev) => {{
-        const {{ idx, sy, clientX, clientY }} = eventToBinAndY(ev);
+        const {{ idx, sy }} = eventToBinAndY(ev);
         if (psgPinnedBinIdx === idx) {{
           psgPinnedBinIdx = null;
-          showBinHover(idx, sy, clientX, clientY);
+          showBinHover(idx, sy);
         }} else {{
           psgPinnedBinIdx = idx;
-          showBinHover(idx, sy, clientX, clientY);
+          showBinHover(idx, sy);
         }}
       }});
       hitEl.addEventListener('mouseleave', () => {{
         if (psgPinnedBinIdx != null) return;
         crossEl.style.display = 'none';
-        ttEl.style.display = 'none';
-        readoutEl.innerHTML = defaultReadout;
+        renderDefaultSummaryHud(null);
       }});
 
-      // Signal layer chips: hover spotlights that certain signal; click toggles certain vs all values
+      function previewLayerInHud(lKey) {{
+        applySpotlight(lKey);
+        if (psgPinnedBinIdx == null) {{
+          renderDefaultSummaryHud(lKey === 'all' ? null : lKey);
+        }}
+      }}
+
+      // Signal layer chips: hover spotlights that signal + right-axis scale ticks; click solos/toggles
       document.querySelectorAll('#psgChipGroup .psg-chip').forEach(btn => {{
         const lKey = btn.dataset.layer;
-        btn.addEventListener('mouseenter', () => {{
-          applySpotlight(lKey);
-          if (lKey === 'co2' && co2Vals.length) {{
-            readoutEl.innerHTML = `<strong style="color:#34d399">CO₂ Layer:</strong> Min ${{Math.min(...co2Vals)}} &bull; Mean ${{vm.curCo2}} &bull; Peak ${{vm.peakCo2}} ppm (Target &lt;800–1000 ppm)`;
-          }} else if (lKey === 'temp' && tfVals.length) {{
-            const minT = Math.min(...tfVals), maxT = Math.max(...tfVals);
-            const rng = useCelsius ? `${{((minT - 32) * 5 / 9).toFixed(1)}}°C – ${{((maxT - 32) * 5 / 9).toFixed(1)}}°C` : `${{minT.toFixed(1)}}°F – ${{maxT.toFixed(1)}}°F`;
-            readoutEl.innerHTML = `<strong style="color:#fbbf24">Temperature Layer:</strong> Range ${{rng}} &bull; Mean ${{vm.tempTxt}} (Optimal 63.0–68.5°F / 17.2–20.3°C)`;
-          }} else if (lKey === 'rh' && envValid.length) {{
-            const rhs = envValid.map(x => x.rh);
-            readoutEl.innerHTML = `<strong style="color:#38bdf8">Humidity Layer:</strong> Range ${{Math.min(...rhs)}}% – ${{Math.max(...rhs)}}% &bull; Mean ${{vm.curRh}}% RH (Optimal 40–55%)`;
-          }} else if (lKey === 'cough') {{
-            readoutEl.innerHTML = `<strong style="color:#fb7185">Respiratory Layer:</strong> ${{vm.g.cough_total || 0}} cough bursts (${{vm.g.coughs_per_hour || 0}}/h) &bull; ${{(vm.g.cough_bouts || []).length}} bout(s)`;
-          }} else if (lKey === 'motion') {{
-            readoutEl.innerHTML = `<strong style="color:#c084fc">Actigraphy &amp; Light:</strong> Avg motion ${{vm.g.avg_motion_mg != null ? vm.g.avg_motion_mg + ' mG' : '--'}} &bull; Dark room ${{vm.g.dark_room_pct != null ? vm.g.dark_room_pct + '%' : '--'}}`;
-          }} else if (lKey === 'sleep') {{
-            readoutEl.innerHTML = `<strong style="color:#60a5fa">Sleep Architecture:</strong> Deep ${{fmtDur(counts.Deep * 5)}} &bull; Light ${{fmtDur(counts.Light * 5)}} &bull; Restless ${{fmtDur(counts.Restless * 5)}} &bull; Wake ${{fmtDur(counts.Disrupted * 5)}}`;
-          }}
-        }});
+        btn.addEventListener('mouseenter', () => previewLayerInHud(lKey));
         btn.addEventListener('mouseleave', () => {{
           applySpotlight(null);
-          if (psgPinnedBinIdx == null) readoutEl.innerHTML = defaultReadout;
+          if (psgPinnedBinIdx == null) renderDefaultSummaryHud(null);
         }});
         btn.addEventListener('click', () => togglePsgLayer(lKey));
       }});
 
-      // Right-margin stage sparkbars: mouseover highlights all matching stage segments + shows per-stage microclimate stats!
+      // Lower-right microclimate range rows: hover spotlights trace + scale ticks; click solos/toggles
+      svgEl.querySelectorAll('.psg-lane2-leg').forEach(grp => {{
+        const lKey = grp.dataset.layer;
+        grp.addEventListener('mouseenter', () => {{
+          const bg = grp.querySelector('.psg-l2-bg');
+          if (bg) bg.setAttribute('fill', 'rgba(56, 189, 248, 0.09)');
+          previewLayerInHud(lKey);
+        }});
+        grp.addEventListener('mouseleave', () => {{
+          const bg = grp.querySelector('.psg-l2-bg');
+          if (bg) bg.setAttribute('fill', 'transparent');
+          applySpotlight(null);
+          if (psgPinnedBinIdx == null) renderDefaultSummaryHud(null);
+        }});
+        grp.addEventListener('click', () => togglePsgLayer(lKey));
+      }});
+
+      // Upper-right stage sparkbars: hover highlights in-window stage intervals & displays stage metrics in Docked HUD!
       svgEl.querySelectorAll('.psg-spark-hit').forEach(grp => {{
         const bucket = grp.dataset.bucket;
         const lbl = grp.dataset.label;
         const col = grp.dataset.color;
-        grp.addEventListener('mouseenter', (ev) => {{
+        grp.addEventListener('mouseenter', () => {{
           applySpotlight('stage:' + bucket);
           const bgRect = grp.querySelector('.psg-spark-bg');
           if (bgRect) bgRect.setAttribute('fill', 'rgba(56, 189, 248, 0.09)');
           const acc = stageEnvAcc[bucket];
-          const pct = ((acc.min / Math.max(5, bins.length * 5)) * 100).toFixed(1);
+          const sMin = stageMins[bucket];
+          const pct = ((sMin / totStageMin) * 100).toFixed(1);
+          const mMot = avgArr(acc.mot);
           const mCo2 = avgArr(acc.co2);
           const mTf = avgArr(acc.tf);
           const mTc = avgArr(acc.tc);
           const mRh = avgArr(acc.rh);
-          let stRows =
-            `<div class="psg-tt-row"><span class="psg-tt-lbl">Total Time</span><span class="psg-tt-val" style="color:${{col}}">${{fmtDur(acc.min)}} (${{pct}}%)</span></div>` +
-            `<div class="psg-tt-row"><span class="psg-tt-lbl">5-Min Epochs</span><span class="psg-tt-val">${{acc.min / 5}} bins</span></div>` +
-            `<div class="psg-tt-row"><span class="psg-tt-lbl">Coughs in Stage</span><span class="psg-tt-val" style="color:${{acc.coughs > 0 ? '#fb7185' : '#94a3b8'}}">${{acc.coughs}}</span></div>`;
-          if (mCo2 != null) {{
-            stRows +=
-              `<div class="psg-tt-row"><span class="psg-tt-lbl">Mean CO₂</span><span class="psg-tt-val" style="color:#34d399">${{Math.round(mCo2)}} ppm</span></div>` +
-              `<div class="psg-tt-row"><span class="psg-tt-lbl">Mean Temp</span><span class="psg-tt-val" style="color:#fbbf24">${{vm.fmtTempVal(mTf, mTc)}}</span></div>` +
-              `<div class="psg-tt-row"><span class="psg-tt-lbl">Mean Humidity</span><span class="psg-tt-val" style="color:#38bdf8">${{Math.round(mRh)}}% RH</span></div>`;
-          }}
-          ttEl.innerHTML = `<div class="psg-tt-hdr"><strong style="color:${{col}};font-size:0.78rem;">■ ${{lbl}} Stage Breakdown</strong><span style="color:var(--muted);font-size:0.68rem;">${{vm.night.night_date || ''}}</span></div>` + stRows;
-          positionTooltip(ev.clientX, ev.clientY);
-          readoutEl.innerHTML = `<strong style="color:${{col}}">${{lbl}} Stage:</strong> ${{fmtDur(acc.min)}} (${{pct}}% of plotted window)` + (mCo2 != null ? ` &bull; Avg ${{Math.round(mCo2)}} ppm CO₂ &bull; ${{Math.round(mRh)}}% RH` : '');
+          const mHpa = avgArr(acc.hpa);
+          updateHudStrip([
+            {{ lbl: 'STAGE BREAKDOWN', lblCol: col, val: `■ ${{lbl}} Stage`, col }},
+            {{ lbl: 'IN-WINDOW TIME', val: `${{fmtDur(sMin)}} (${{pct}}%)`, col }},
+            {{ lbl: 'COUGHS IN STAGE', val: `${{acc.coughs}} bursts`, col: acc.coughs > 0 ? '#fb7185' : '#94a3b8' }},
+            {{ lbl: 'MEAN MOTION', val: mMot != null ? `${{mMot.toFixed(1)}} mG` : `${{counts[bucket]}} × 5m bins`, col: '#c084fc' }},
+            {{ lbl: 'MEAN CO₂', val: mCo2 != null ? `${{Math.round(mCo2)}} ppm` : '--', col: '#34d399' }},
+            {{ lbl: 'MEAN TEMP', val: mTf != null ? `${{mTf.toFixed(1)}}°F / ${{mTc.toFixed(1)}}°C` : '--', col: '#fbbf24' }},
+            {{ lbl: 'MEAN HUMIDITY', val: mRh != null ? `${{Math.round(mRh)}}% RH` : '--', col: '#38bdf8' }},
+            {{ lbl: 'MEAN BAROMETER', val: mHpa != null ? `${{mHpa.toFixed(1)}} hPa` : `${{counts[bucket]}} bins`, col: '#cbd5e1' }}
+          ], 'sleep', false);
         }});
-        grp.addEventListener('mousemove', (ev) => positionTooltip(ev.clientX, ev.clientY));
         grp.addEventListener('mouseleave', () => {{
           applySpotlight(null);
           const bgRect = grp.querySelector('.psg-spark-bg');
           if (bgRect) bgRect.setAttribute('fill', 'transparent');
-          ttEl.style.display = 'none';
-          if (psgPinnedBinIdx == null) readoutEl.innerHTML = defaultReadout;
+          if (psgPinnedBinIdx != null) {{
+            showBinHover(psgPinnedBinIdx, lane1Top + lane1H * 0.5);
+          }} else {{
+            renderDefaultSummaryHud(null);
+          }}
         }});
       }});
 
-      // Top Instrument Ledger cards: mouseover shows full sub-metric diagnostics + spotlights corresponding trace!
+      // Top Instrument Ledger cards: hover spotlights matching trace & renders breakdown in Docked HUD (zero popover!)
       document.querySelectorAll('#psgLedgerGrid .psg-ledger-card').forEach(card => {{
         const lType = card.dataset.ledger;
         const spot = card.dataset.spot;
-        card.addEventListener('mouseenter', (ev) => {{
+        card.addEventListener('mouseenter', () => {{
           card.classList.add('active');
           if (spot && spot !== 'all') applySpotlight(spot);
-          let hdr = '', body = '';
           const n = vm.night || {{}};
           const sc = n.score || {{}};
           const ne = vm.ne || {{}};
+          const drift = (rep.summary && rep.summary.midpoint_drift) || {{}};
           if (lType === 'window') {{
-            hdr = 'Sleep Window & Pre-Bed Cues';
-            body =
-              `<div class="psg-tt-row"><span class="psg-tt-lbl">Onset &rarr; Wake</span><span class="psg-tt-val">${{n.sleep_start_hhmm || '--'}} &rarr; ${{n.wake_hhmm || '--'}}</span></div>` +
-              `<div class="psg-tt-row"><span class="psg-tt-lbl">Total Window</span><span class="psg-tt-val">${{fmtDur(n.window_minutes)}}</span></div>` +
-              `<div class="psg-tt-row"><span class="psg-tt-lbl">Midpoint</span><span class="psg-tt-val">${{n.midpoint_hhmm || '--'}}</span></div>` +
-              `<div class="psg-tt-row"><span class="psg-tt-lbl">Pre-Sleep Cue</span><span class="psg-tt-val">${{n.bedtime_trigger || '--'}}</span></div>` +
-              (n.post_pc_phone_minutes > 0 ? `<div class="psg-tt-row"><span class="psg-tt-lbl">In-Bed Phone</span><span class="psg-tt-val" style="color:#c084fc">+${{n.post_pc_phone_minutes}}m after PC</span></div>` : '');
+            updateHudStrip([
+              {{ lbl: 'SLEEP WINDOW', lblCol: 'var(--cyan)', val: `${{n.sleep_start_hhmm || '--'}} → ${{n.wake_hhmm || '--'}}`, col: '#fff' }},
+              {{ lbl: 'TOTAL IN BED', val: fmtDur(n.window_minutes), col: '#60a5fa' }},
+              {{ lbl: 'MIDPOINT', val: n.midpoint_hhmm || '--:--', col: '#38bdf8' }},
+              {{ lbl: 'PRE-SLEEP CUE', val: (n.bedtime_trigger || '--').replace('pc_media:', 'Media: '), col: '#c084fc' }},
+              {{ lbl: 'POST-PC PHONE', val: n.post_pc_phone_minutes > 0 ? `+${{n.post_pc_phone_minutes}}m` : '0m', col: '#c084fc' }},
+              {{ lbl: 'TARGET WINDOW', val: `${{rep.config.target_bedtime}}→${{rep.config.target_wake}}`, col: '#94a3b8' }},
+              {{ lbl: 'CONFIDENCE', val: n.confidence_score != null ? `${{n.confidence_score}}/100` : (n.confidence || '--'), col: '#34d399' }},
+              {{ lbl: 'IN-WIN EPOCHS', val: `${{totInWin}} × 5m`, col: '#cbd5e1' }}
+            ], 'sleep', false);
           }} else if (lType === 'net') {{
-            hdr = 'Sleep Duration & Architecture';
-            body =
-              `<div class="psg-tt-row"><span class="psg-tt-lbl">Net Sleep</span><span class="psg-tt-val" style="color:#34d399">${{fmtDur(n.net_sleep_minutes)}}</span></div>` +
-              `<div class="psg-tt-row"><span class="psg-tt-lbl">Sleep Efficiency</span><span class="psg-tt-val">${{n.sleep_efficiency_pct != null ? n.sleep_efficiency_pct + '%' : '--'}}</span></div>` +
-              `<div class="psg-tt-row"><span class="psg-tt-lbl">Target Goal</span><span class="psg-tt-val">${{(rep.config && rep.config.target_sleep_hours) || 8}}h</span></div>` +
-              `<div class="psg-tt-row"><span class="psg-tt-lbl">Confidence</span><span class="psg-tt-val">${{n.confidence_score != null ? n.confidence_score + '/100' : (n.confidence || '--')}}</span></div>`;
+            updateHudStrip([
+              {{ lbl: 'NET SLEEP', lblCol: 'var(--emerald)', val: fmtDur(n.net_sleep_minutes), col: '#34d399' }},
+              {{ lbl: 'EFFICIENCY', val: `${{n.sleep_efficiency_pct != null ? Math.round(n.sleep_efficiency_pct) : 100}}%`, col: '#34d399' }},
+              {{ lbl: 'DEEP STILLNESS', val: fmtDur(stageMins.Deep), col: '#34d399' }},
+              {{ lbl: 'LIGHT SLEEP', val: fmtDur(stageMins.Light), col: '#60a5fa' }},
+              {{ lbl: 'RESTLESS', val: fmtDur(stageMins.Restless), col: '#fbbf24' }},
+              {{ lbl: 'IN-WIN WAKE', val: fmtDur(stageMins.Disrupted), col: '#fb7185' }},
+              {{ lbl: 'TARGET GOAL', val: `${{(rep.config && rep.config.target_sleep_hours) || 8}}h`, col: '#cbd5e1' }},
+              {{ lbl: '7D SLEEP DEBT', val: `${{((rep.summary && rep.summary.sleep_debt_7d_hours) || 0).toFixed(1)}}h`, col: '#fbbf24' }}
+            ], 'sleep', false);
           }} else if (lType === 'resp') {{
-            hdr = 'Respiratory & Awakening Continuity';
-            body =
-              `<div class="psg-tt-row"><span class="psg-tt-lbl">WASO Awake</span><span class="psg-tt-val">${{n.waso_minutes || 0}}m (${{n.awakenings || 0}} wakes)</span></div>` +
-              `<div class="psg-tt-row"><span class="psg-tt-lbl">Cough Bursts</span><span class="psg-tt-val" style="color:#fb7185">${{vm.g.cough_total || 0}} (${{vm.g.coughs_per_hour || 0}}/h)</span></div>` +
-              `<div class="psg-tt-row"><span class="psg-tt-lbl">Noise Floor</span><span class="psg-tt-val">${{vm.g.noise_floor_db != null ? vm.g.noise_floor_db + ' dBFS' : '--'}}</span></div>` +
-              `<div class="psg-tt-row"><span class="psg-tt-lbl">Epoch Coverage</span><span class="psg-tt-val">${{vm.g.epoch_coverage_pct != null ? vm.g.epoch_coverage_pct + '%' : '--'}}</span></div>`;
+            updateHudStrip([
+              {{ lbl: 'RESPIRATORY', lblCol: 'var(--coral)', val: `${{vm.g.cough_total || 0}} coughs`, col: '#fb7185' }},
+              {{ lbl: 'HOURLY RATE', val: `${{vm.g.coughs_per_hour || 0}} / hr`, col: '#fb7185' }},
+              {{ lbl: 'COUGH BOUTS', val: `${{(vm.g.cough_bouts || []).length}} bout(s)`, col: '#fbbf24' }},
+              {{ lbl: 'WASO AWAKE', val: `${{n.waso_minutes || 0}}m (${{n.awakenings || 0}}x)`, col: '#c084fc' }},
+              {{ lbl: 'NOISE FLOOR', val: vm.g.noise_floor_db != null ? `${{vm.g.noise_floor_db}} dB` : '--', col: '#94a3b8' }},
+              {{ lbl: '1M COVERAGE', val: vm.g.epoch_coverage_pct != null ? `${{vm.g.epoch_coverage_pct}}%` : '--', col: '#34d399' }},
+              {{ lbl: 'MEAN RH %', val: vm.curRh != null ? `${{vm.curRh}}% RH` : '--', col: '#38bdf8' }},
+              {{ lbl: 'MEAN CO₂', val: vm.curCo2 != null ? `${{vm.curCo2}} ppm` : '--', col: '#34d399' }}
+            ], 'cough', false);
           }} else if (lType === 'co2') {{
-            hdr = 'Aranet4 CO₂ Ventilation';
-            body =
-              `<div class="psg-tt-row"><span class="psg-tt-lbl">Mean / Peak</span><span class="psg-tt-val" style="color:#34d399">${{vm.curCo2}} / ${{vm.peakCo2}} ppm</span></div>` +
-              (co2Vals.length ? `<div class="psg-tt-row"><span class="psg-tt-lbl">Minimum</span><span class="psg-tt-val">${{Math.min(...co2Vals)}} ppm</span></div>` : '') +
-              `<div class="psg-tt-row"><span class="psg-tt-lbl">Time &ge;1000 ppm</span><span class="psg-tt-val">${{ne.minutes_over_1000_ppm != null ? ne.minutes_over_1000_ppm + 'm' : '0m'}}</span></div>` +
-              `<div class="psg-tt-row"><span class="psg-tt-lbl">Grade</span><span class="psg-tt-val">${{ne.ventilation_grade || 'Optimal'}}</span></div>`;
+            updateHudStrip([
+              {{ lbl: 'ARANET4 CO₂', lblCol: 'var(--emerald)', val: `${{vm.curCo2}} ppm avg`, col: '#34d399' }},
+              {{ lbl: 'OVERNIGHT PEAK', val: `${{vm.peakCo2}} ppm`, col: (vm.peakCo2 || 0) < 1000 ? '#34d399' : '#fbbf24' }},
+              {{ lbl: 'OVERNIGHT MIN', val: co2Vals.length ? `${{Math.min(...co2Vals)}} ppm` : '--', col: '#34d399' }},
+              {{ lbl: 'TIME ≥1000 PPM', val: `${{ne.minutes_over_1000_ppm != null ? ne.minutes_over_1000_ppm : 0}}m`, col: '#fbbf24' }},
+              {{ lbl: 'VENT GRADE', val: ne.ventilation_grade || 'Optimal', col: '#38bdf8' }},
+              {{ lbl: 'AIR SCORE', val: vm.airScore != null ? `${{vm.airScore}}/100` : '--', col: '#34d399' }},
+              {{ lbl: 'MEAN TEMP', val: vm.tempTxt, col: '#fbbf24' }},
+              {{ lbl: 'BAROMETER', val: vm.curHpa ? `${{vm.curHpa.toFixed(1)}} hPa` : '--', col: '#cbd5e1' }}
+            ], 'co2', false);
           }} else if (lType === 'climate') {{
-            hdr = 'Thermal & Airway Microclimate';
-            body =
-              `<div class="psg-tt-row"><span class="psg-tt-lbl">Temperature</span><span class="psg-tt-val" style="color:#fbbf24">${{vm.curTf != null ? vm.curTf.toFixed(1) + '°F / ' + vm.curTc.toFixed(1) + '°C' : '--'}}</span></div>` +
-              `<div class="psg-tt-row"><span class="psg-tt-lbl">Humidity</span><span class="psg-tt-val" style="color:#38bdf8">${{vm.curRh}}% RH</span></div>` +
-              (vm.curHpa ? `<div class="psg-tt-row"><span class="psg-tt-lbl">Barometer</span><span class="psg-tt-val">${{vm.curHpa.toFixed(1)}} hPa</span></div>` : '') +
-              `<div class="psg-tt-row"><span class="psg-tt-lbl">Time &lt;40% RH</span><span class="psg-tt-val">${{ne.minutes_under_40_rh != null ? ne.minutes_under_40_rh + 'm' : '--'}}</span></div>` +
-              `<div class="psg-tt-row"><span class="psg-tt-lbl">Air Score</span><span class="psg-tt-val" style="color:#34d399">${{vm.airScore != null ? vm.airScore + '/100' : '--'}}</span></div>`;
+            updateHudStrip([
+              {{ lbl: 'MICROCLIMATE', lblCol: 'var(--amber)', val: vm.tempTxt, col: '#fbbf24' }},
+              {{ lbl: 'TEMP (°F / °C)', val: vm.curTf != null ? `${{vm.curTf.toFixed(1)}}°F / ${{vm.curTc.toFixed(1)}}°C` : '--', col: '#fbbf24' }},
+              {{ lbl: 'TEMP RANGE', val: tfVals.length ? `${{fmtRngT(Math.min(...tfVals))}}–${{fmtRngT(Math.max(...tfVals))}}` : '--', col: '#34d399' }},
+              {{ lbl: 'HUMIDITY MEAN', val: `${{vm.curRh}}% RH`, col: '#38bdf8' }},
+              {{ lbl: 'RH RANGE', val: rhVals.length ? `${{Math.min(...rhVals)}}–${{Math.max(...rhVals)}}%` : '--', col: '#38bdf8' }},
+              {{ lbl: 'TIME <40% RH', val: `${{ne.minutes_under_40_rh != null ? ne.minutes_under_40_rh : 0}}m`, col: '#fb7185' }},
+              {{ lbl: 'AIR SCORE', val: vm.airScore != null ? `${{vm.airScore}}/100` : '--', col: '#34d399' }},
+              {{ lbl: 'BAROMETER', val: vm.curHpa ? `${{vm.curHpa.toFixed(1)}} hPa` : '--', col: '#cbd5e1' }}
+            ], ['temp', 'rh'], false);
           }} else {{
-            hdr = 'Habit Score & Circadian Regularity';
-            const drift = (rep.summary && rep.summary.midpoint_drift) || {{}};
-            body =
-              `<div class="psg-tt-row"><span class="psg-tt-lbl">Total Score</span><span class="psg-tt-val" style="color:#34d399">${{vm.sleepScore != null ? vm.sleepScore + '/100' : '--'}}</span></div>` +
-              (sc.duration_pts != null ? `<div class="psg-tt-row"><span class="psg-tt-lbl">Duration / Consist</span><span class="psg-tt-val">${{sc.duration_pts}}/35 &bull; ${{sc.consistency_pts}}/25</span></div>` +
-              `<div class="psg-tt-row"><span class="psg-tt-lbl">Continuity / Hygiene</span><span class="psg-tt-val">${{sc.continuity_pts}}/20 &bull; ${{sc.hygiene_pts}}/20</span></div>` : '') +
-              `<div class="psg-tt-row"><span class="psg-tt-lbl">Regularity (SRI)</span><span class="psg-tt-val">${{rep.summary && rep.summary.sleep_regularity_index != null ? rep.summary.sleep_regularity_index + '/100' : '--'}}</span></div>` +
-              `<div class="psg-tt-row"><span class="psg-tt-lbl">Phase Drift</span><span class="psg-tt-val">${{drift.slope_min_per_night != null ? (drift.slope_min_per_night >= 0 ? '+' : '') + drift.slope_min_per_night + 'm/nt' : '--'}}</span></div>`;
+            updateHudStrip([
+              {{ lbl: 'HABIT SCORE', lblCol: 'var(--emerald)', val: vm.sleepScore != null ? `${{vm.sleepScore}}/100` : '--', col: '#34d399' }},
+              {{ lbl: 'DURATION PTS', val: sc.duration_pts != null ? `${{sc.duration_pts}}/35` : '--', col: '#34d399' }},
+              {{ lbl: 'CONSISTENCY', val: sc.consistency_pts != null ? `${{sc.consistency_pts}}/25` : '--', col: '#60a5fa' }},
+              {{ lbl: 'CONTINUITY', val: sc.continuity_pts != null ? `${{sc.continuity_pts}}/20` : '--', col: '#38bdf8' }},
+              {{ lbl: 'HYGIENE PTS', val: sc.hygiene_pts != null ? `${{sc.hygiene_pts}}/20` : '--', col: '#c084fc' }},
+              {{ lbl: 'REGULARITY SRI', val: rep.summary && rep.summary.sleep_regularity_index != null ? `${{rep.summary.sleep_regularity_index}}/100` : '--', col: '#34d399' }},
+              {{ lbl: 'PHASE DRIFT', val: drift.slope_min_per_night != null ? `${{drift.slope_min_per_night >= 0 ? '+' : ''}}${{drift.slope_min_per_night}}m/nt` : '--', col: '#fbbf24' }},
+              {{ lbl: 'CONFIDENCE', val: n.confidence_score != null ? `${{n.confidence_score}}/100` : '--', col: '#cbd5e1' }}
+            ], null, false);
           }}
-          ttEl.innerHTML = `<div class="psg-tt-hdr"><strong style="color:var(--cyan);font-size:0.77rem;">${{hdr}}</strong></div>` + body;
-          const cRect = card.getBoundingClientRect();
-          positionTooltip(cRect.left + cRect.width * 0.5, cRect.bottom + 24);
         }});
         card.addEventListener('mouseleave', () => {{
           card.classList.remove('active');
           applySpotlight(null);
-          if (psgPinnedBinIdx == null) ttEl.style.display = 'none';
+          if (psgPinnedBinIdx != null) {{
+            showBinHover(psgPinnedBinIdx, lane1Top + lane1H * 0.5);
+          }} else {{
+            renderDefaultSummaryHud(null);
+          }}
         }});
       }});
     }}
@@ -2162,6 +2550,21 @@ def render_dashboard_html(
         renderGranularInspector(currentReport);
       }}
     }});
+
+    const aranetDevSelEl = document.getElementById('aranetDeviceSelect');
+    if (aranetDevSelEl) {{
+      aranetDevSelEl.addEventListener('change', async (e) => {{
+        const val = e.target.value || '';
+        selectedAranetDevice = val;
+        psgPinnedBinIdx = null;
+        if (!REMOTE_PORTAL || API_TOKEN) {{
+          try {{
+            await authedPost('/api/v1/settings', {{ aranet4_device: val }});
+          }} catch (err) {{}}
+        }}
+        await loadDashboard();
+      }});
+    }}
 
     function toggleTempUnit() {{
       useCelsius = !useCelsius;

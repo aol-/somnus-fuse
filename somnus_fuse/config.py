@@ -28,6 +28,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "privacy_strip_titles": True,
     "lan_trust_setup": True,
     "aranet4_ble_enabled": True,
+    "aranet4_device": "",
     "public_read_portal": False,
     "totp_secret_hex": "",
     "api_token": "",
@@ -94,6 +95,8 @@ def _sanitize_config(cfg: dict[str, Any]) -> dict[str, Any]:
             out[bk] = bool(DEFAULT_CONFIG[bk])
     if not isinstance(out.get("host"), str) or not out["host"].strip():
         out["host"] = str(DEFAULT_CONFIG["host"])
+    raw_aranet_dev = out.get("aranet4_device")
+    out["aranet4_device"] = raw_aranet_dev.strip()[:48] if isinstance(raw_aranet_dev, str) else ""
     return out
 
 
@@ -171,6 +174,8 @@ def load_config(config_path: Path | None = None) -> dict[str, Any]:
         runtime_cfg["api_token"] = os.environ["SOMNUS_API_TOKEN"]
     if os.environ.get("SOMNUS_TOTP_HEX"):
         runtime_cfg["totp_secret_hex"] = os.environ["SOMNUS_TOTP_HEX"].strip()
+    if os.environ.get("SOMNUS_ARANET4_DEVICE"):
+        runtime_cfg["aranet4_device"] = os.environ["SOMNUS_ARANET4_DEVICE"].strip()[:48]
     if os.environ.get("SOMNUS_PUBLIC_READ"):
         runtime_cfg["public_read_portal"] = os.environ["SOMNUS_PUBLIC_READ"].strip().lower() in (
             "1",
