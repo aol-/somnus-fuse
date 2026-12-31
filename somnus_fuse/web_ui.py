@@ -1661,9 +1661,7 @@ def render_dashboard_html(
         linePts.push(`${{x0.toFixed(1)}},${{ySleep.toFixed(1)}}`, `${{x1.toFixed(1)}},${{ySleep.toFixed(1)}}`);
         stageCapsHtml += `<line x1="${{x0.toFixed(1)}}" y1="${{ySleep.toFixed(1)}}" x2="${{x1.toFixed(1)}}" y2="${{ySleep.toFixed(1)}}" stroke="${{sm.col}}" stroke-width="2.5"/>`;
 
-        if (inWin) {{
-          stageColsHtml += `<rect class="psg-stage-col" data-bucket="${{sm.bucket}}" x="${{x0.toFixed(1)}}" y="${{lane1Top}}" width="${{Math.max(1, step).toFixed(1)}}" height="${{lane1H}}" fill="${{sm.col}}" opacity="0"/>`;
-        }} else {{
+        if (!inWin) {{
           outWinRectsHtml += `<rect x="${{x0.toFixed(1)}}" y="${{lane1Top}}" width="${{Math.max(1, step + 0.3).toFixed(1)}}" height="${{lane1H}}" fill="url(#psgOutWinHatch)"/>` +
                              `<rect x="${{x0.toFixed(1)}}" y="${{lane2Top}}" width="${{Math.max(1, step + 0.3).toFixed(1)}}" height="${{lane2H}}" fill="rgba(4, 9, 18, 0.34)"/>`;
         }}
@@ -1708,6 +1706,43 @@ def render_dashboard_html(
       }});
       areaPts.push(`${{(padL + plotW).toFixed(1)}},${{lane1Top}}`);
 
+      // Build seamless contiguous value-contoured stage highlight blocks ([lane1Top .. ySleep], zero full-lane overflow)
+      const stageRuns = [];
+      binGeom.forEach(g => {{
+        if (!g.inWin) return;
+        const prev = stageRuns.length ? stageRuns[stageRuns.length - 1] : null;
+        if (prev && prev.endIdx === g.i - 1 && prev.bucket === g.sm.bucket && Math.abs(prev.ySleep - g.ySleep) < 0.05) {{
+          prev.x1 = g.x1;
+          prev.endIdx = g.i;
+        }} else {{
+          stageRuns.push({{
+            startIdx: g.i,
+            endIdx: g.i,
+            bucket: g.sm.bucket,
+            col: g.sm.col,
+            x0: g.x0,
+            x1: g.x1,
+            ySleep: g.ySleep
+          }});
+        }}
+      }});
+      stageRuns.forEach((r, ri) => {{
+        const ySleep = r.ySleep;
+        const valH = Math.max(2, ySleep - lane1Top);
+        const prevSame = ri > 0 && stageRuns[ri - 1].endIdx === r.startIdx - 1 && stageRuns[ri - 1].bucket === r.bucket;
+        const nextSame = ri < stageRuns.length - 1 && stageRuns[ri + 1].startIdx === r.endIdx + 1 && stageRuns[ri + 1].bucket === r.bucket;
+        stageColsHtml += `<rect class="psg-stage-col" data-bucket="${{r.bucket}}" x="${{r.x0.toFixed(2)}}" y="${{lane1Top}}" width="${{Math.max(1, r.x1 - r.x0).toFixed(2)}}" height="${{valH.toFixed(1)}}" fill="${{r.col}}" opacity="0"/>` +
+                         `<line class="psg-stage-cap" data-bucket="${{r.bucket}}" x1="${{r.x0.toFixed(2)}}" y1="${{ySleep.toFixed(1)}}" x2="${{r.x1.toFixed(2)}}" y2="${{ySleep.toFixed(1)}}" stroke="${{r.col}}" stroke-width="2.6" opacity="0"/>`;
+        if (!prevSame) {{
+          stageColsHtml += `<line class="psg-stage-edge" data-bucket="${{r.bucket}}" x1="${{r.x0.toFixed(2)}}" y1="${{lane1Top}}" x2="${{r.x0.toFixed(2)}}" y2="${{ySleep.toFixed(1)}}" stroke="${{r.col}}" stroke-width="1.2" opacity="0"/>`;
+        }} else {{
+          stageColsHtml += `<line class="psg-stage-edge" data-bucket="${{r.bucket}}" x1="${{r.x0.toFixed(2)}}" y1="${{stageRuns[ri - 1].ySleep.toFixed(1)}}" x2="${{r.x0.toFixed(2)}}" y2="${{ySleep.toFixed(1)}}" stroke="${{r.col}}" stroke-width="1.5" opacity="0"/>`;
+        }}
+        if (!nextSame) {{
+          stageColsHtml += `<line class="psg-stage-edge" data-bucket="${{r.bucket}}" x1="${{r.x1.toFixed(2)}}" y1="${{lane1Top}}" x2="${{r.x1.toFixed(2)}}" y2="${{ySleep.toFixed(1)}}" stroke="${{r.col}}" stroke-width="1.2" opacity="0"/>`;
+        }}
+      }});
+
       const showSleep = isLayerActive('sleep');
       const showCough = isLayerActive('cough');
       const showMotion = hasBio && isLayerActive('motion');
@@ -1715,12 +1750,12 @@ def render_dashboard_html(
       const showTemp = vm.hasAir && isLayerActive('temp');
       const showRh = vm.hasAir && isLayerActive('rh');
 
-      svg += `<g id="layerStageCols">${{stageColsHtml}}</g>`;
       svg += `<g class="psg-trace-grp" data-tkey="sleep" style="opacity:${{showSleep ? 1 : 0.08}};transition:opacity 0.16s;">` +
              `<polygon points="${{areaPts.join(' ')}}" fill="url(#psgDepth)"/>` +
              `<polyline fill="none" stroke="#60a5fa" stroke-width="1.6" opacity="0.85" points="${{linePts.join(' ')}}"/>` +
              stageCapsHtml +
              `</g>`;
+      svg += `<g id="layerStageCols" style="pointer-events:none;">${{stageColsHtml}}</g>`;
       if (outWinRectsHtml) {{
         svg += `<g id="layerOutWinContext" style="pointer-events:none;">${{outWinRectsHtml}}</g>`;
       }}
@@ -1936,6 +1971,13 @@ def render_dashboard_html(
         psgHoverSpotlight = spotKey;
         const grps = svgEl.querySelectorAll('.psg-trace-grp');
         const stageCols = svgEl.querySelectorAll('.psg-stage-col');
+        const stageCaps = svgEl.querySelectorAll('.psg-stage-cap');
+        const stageEdges = svgEl.querySelectorAll('.psg-stage-edge');
+        const clearStageOverlay = () => {{
+          stageCols.forEach(r => r.setAttribute('opacity', '0'));
+          stageCaps.forEach(l => l.setAttribute('opacity', '0'));
+          stageEdges.forEach(l => l.setAttribute('opacity', '0'));
+        }};
         scaleOv.innerHTML = '';
 
         const effectiveKey = (!spotKey && !psgSelectedLayers.has('all') && psgSelectedLayers.size === 1)
@@ -1943,7 +1985,7 @@ def render_dashboard_html(
           : spotKey;
 
         if (!effectiveKey || effectiveKey === 'all') {{
-          stageCols.forEach(r => r.setAttribute('opacity', '0'));
+          clearStageOverlay();
           grps.forEach(g => {{
             const k = g.dataset.tkey;
             const baseOp = g.dataset.baseOp != null ? Number(g.dataset.baseOp) : (isLayerActive(k) ? 1 : 0.08);
@@ -1954,14 +1996,24 @@ def render_dashboard_html(
 
         if (effectiveKey.startsWith('stage:')) {{
           const targetBucket = effectiveKey.slice(6);
-          grps.forEach(g => {{ g.style.opacity = g.dataset.tkey === 'sleep' ? '0.94' : '0.16'; }});
+          grps.forEach(g => {{
+            if (g.dataset.tkey === 'sleep') g.style.opacity = '0.24';
+            else if (g.dataset.tkey === 'cough' && targetBucket === 'Disrupted') g.style.opacity = '0.85';
+            else g.style.opacity = '0.16';
+          }});
           stageCols.forEach(r => {{
-            r.setAttribute('opacity', r.dataset.bucket === targetBucket ? '0.28' : '0');
+            r.setAttribute('opacity', r.dataset.bucket === targetBucket ? '0.46' : '0');
+          }});
+          stageCaps.forEach(l => {{
+            l.setAttribute('opacity', l.dataset.bucket === targetBucket ? '1' : '0');
+          }});
+          stageEdges.forEach(l => {{
+            l.setAttribute('opacity', l.dataset.bucket === targetBucket ? '0.72' : '0');
           }});
           return;
         }}
 
-        stageCols.forEach(r => r.setAttribute('opacity', '0'));
+        clearStageOverlay();
         const matchSet = effectiveKey === 'climate' ? new Set(['temp', 'rh']) : new Set([effectiveKey]);
         grps.forEach(g => {{
           g.style.opacity = matchSet.has(g.dataset.tkey) ? '1' : '0.10';
@@ -2017,6 +2069,7 @@ def render_dashboard_html(
         if (!g) return;
         crossEl.style.display = 'block';
         crossBand1.setAttribute('x', g.x0.toFixed(1));
+        crossBand1.setAttribute('height', Math.max(2, g.ySleep - lane1Top).toFixed(1));
         crossBand2.setAttribute('x', g.x0.toFixed(1));
         crossLine.setAttribute('x1', g.xm.toFixed(1));
         crossLine.setAttribute('x2', g.xm.toFixed(1));

@@ -936,6 +936,15 @@ class TestSomnusFuse(unittest.TestCase):
             self.assertIn("aranetDeviceSelect", html_doc, label)
             self.assertIn("smoothSeries3", html_doc, label)
             self.assertIn("in_window_stage_minutes", html_doc, label)
+            # Stage sparkbar hover must fill ONLY the bathymetric value silhouette [lane1Top..ySleep], never full lane1H
+            self.assertIn("const valH = Math.max(2, ySleep - lane1Top);", html_doc, label)
+            self.assertIn('class="psg-stage-cap"', html_doc, label)
+            self.assertNotIn('class="psg-stage-col" data-bucket="${sm.bucket}" x="${x0.toFixed(1)}" y="${lane1Top}" width="${Math.max(1, step).toFixed(1)}" height="${lane1H}"', html_doc, label)
+            self.assertGreater(
+                html_doc.index('id="layerStageCols"'),
+                html_doc.index('data-tkey="sleep"'),
+                f"layerStageCols must layer above base sleep trace in {label}",
+            )
 
             scripts = re.findall(r"<script[^>]*>(.*?)</script>", html_doc, flags=re.S)
             self.assertEqual(len(scripts), 1, label)
