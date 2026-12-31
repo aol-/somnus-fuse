@@ -400,11 +400,14 @@ def _summarize_night_environment(
             b["temp_f"] = round(sum(float(e["temp_f"]) for e in valid_env) / len(valid_env), 2)
             b["temp_c"] = round(sum(float(e["temp_c"]) for e in valid_env) / len(valid_env), 2)
             b["humidity_pct"] = round(sum(int(e["humidity_pct"]) for e in valid_env) / len(valid_env))
+            p_sub = [float(e.get("pressure_hpa") or 0.0) for e in valid_env if float(e.get("pressure_hpa") or 0.0) > 0]
+            b["pressure_hpa"] = round(sum(p_sub) / len(p_sub), 1) if p_sub else None
         else:
             b["co2_ppm"] = None
             b["temp_f"] = None
             b["temp_c"] = None
             b["humidity_pct"] = None
+            b["pressure_hpa"] = None
 
     if not co2_vals:
         return {"has_env": False, "samples": 0, "env_coverage_pct": 0.0}
@@ -714,14 +717,19 @@ def _classify_night_granular(
             dom = max(set(sub_st), key=lambda x: (sub_st.count(x), -stage_priority.index(x)))
         c_sum = sum(int(e.get("cough_count") or 0) for e in sub_ep)
         m_avg = round(sum(float(e.get("motion_mg") or 0.0) for e in sub_ep) / len(sub_ep), 1) if sub_ep else 0.0
+        d_sum = sum(int(e.get("disturbed_sec") or 0) for e in sub_ep)
         p_db = round(max((float(e.get("peak_db") or -65.0) for e in sub_ep), default=-65.0), 1)
         lux_v = round(max((float(e.get("ambient_lux") or -1.0) for e in sub_ep), default=-1.0), 1)
         hypno_bins.append(
             {
                 "hhmm": minutes_to_hhmm(epoch_to_minute_of_day(w_start + b0 * 60)),
+                "end_hhmm": minutes_to_hhmm(epoch_to_minute_of_day(w_start + b1 * 60)),
+                "in_window": bool(b1 > s_slot and b0 < e_slot),
+                "has_ep": bool(sub_ep),
                 "stage": dom,
                 "coughs": c_sum,
                 "motion_mg": m_avg,
+                "disturbed_sec": d_sum,
                 "peak_db": p_db,
                 "lux": lux_v,
             }
