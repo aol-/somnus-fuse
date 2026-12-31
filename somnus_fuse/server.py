@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import date
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import hashlib
 import hmac
 import html
 import ipaddress
@@ -12,6 +13,7 @@ import json
 import math
 from pathlib import Path
 import re
+import struct
 import threading
 import time
 from typing import Any
@@ -103,6 +105,65 @@ def _normalize_ambiguous_key(s: str) -> str:
     )
 
 
+def compute_totp_code(secret_bytes: bytes, step: int) -> str:
+    """Compute a 6-digit RFC-6238 HMAC-SHA1 TOTP code for a 30-second counter step."""
+    msg = struct.pack(">Q", int(step))
+    digest = hmac.new(secret_bytes, msg, hashlib.sha1).digest()
+    offset = digest[-1] & 0x0F
+    binary = struct.unpack(">I", digest[offset : offset + 4])[0] & 0x7FFFFFFF
+    return f"{binary % 1_000_000:06d}"
+
+
+def verify_totp_code(secret_hex: str, provided_code: str, now_ts: int | None = None) -> bool:
+    """Verify a 6-digit TOTP code across [-1, 0, +1] 30-second drift windows."""
+    clean_hex = (secret_hex or "").strip()
+    clean_code = (provided_code or "").strip().replace(" ", "")
+    if not clean_hex or len(clean_code) != 6 or not clean_code.isdigit():
+        return False
+    try:
+        key_bytes = bytes.fromhex(clean_hex)
+    except ValueError:
+        return False
+    if not key_bytes:
+        return False
+    ts = int(now_ts if now_ts is not None else time.time())
+    cur_step = ts // 30
+    for offset in (0, -1, 1):
+        expected = compute_totp_code(key_bytes, cur_step + offset)
+        if hmac.compare_digest(expected, clean_code):
+            return True
+    return False
+
+
+def mint_web_session_token(api_token: str, ttl_sec: int = 30 * 86400, now_ts: int | None = None) -> str:
+    """Create a stateless HMAC-SHA256 signed web session token (`ws1.<exp>.<sig>`)."""
+    exp = int(now_ts if now_ts is not None else time.time()) + max(60, int(ttl_sec))
+    payload = f"ws1.{exp}"
+    key = f"somnus-web-session:{api_token}".encode("utf-8")
+    sig = hmac.new(key, payload.encode("utf-8"), hashlib.sha256).hexdigest()
+    return f"{payload}.{sig}"
+
+
+def verify_web_session_token(api_token: str, session_token: str, now_ts: int | None = None) -> bool:
+    """Validate an HMAC-SHA256 web session token and check expiration."""
+    if not api_token or not session_token:
+        return False
+    parts = session_token.strip().split(".")
+    if len(parts) != 3 or parts[0] != "ws1":
+        return False
+    try:
+        exp = int(parts[1])
+    except ValueError:
+        return False
+    now_epoch = int(now_ts if now_ts is not None else time.time())
+    if exp < now_epoch:
+        return False
+    payload = f"ws1.{exp}"
+    key = f"somnus-web-session:{api_token}".encode("utf-8")
+    expected_sig = hmac.new(key, payload.encode("utf-8"), hashlib.sha256).hexdigest()
+    return hmac.compare_digest(expected_sig, parts[2])
+
+
 class SomnusDaemon:
     def __init__(self, db: SomnusDB, cfg: dict[str, Any]) -> None:
         self.db = db
@@ -112,6 +173,8 @@ class SomnusDaemon:
         self._stop_event = threading.Event()
         self.last_pc_probe: dict[str, Any] = {}
         self.notifier = PairingNotifier(db, cfg, self.setup_url_with_key)
+        self._auth_lock = threading.Lock()
+        self._failed_auth_by_ip: dict[str, list[float]] = {}
 
     @property
     def lan_ip(self) -> str:
@@ -137,7 +200,36 @@ class SomnusDaemon:
         expected = str(self.cfg.get("api_token") or "")
         if not expected or not provided:
             return False
-        return hmac.compare_digest(expected, provided.strip())
+        clean = provided.strip()
+        if clean.startswith("ws1."):
+            return verify_web_session_token(expected, clean)
+        return hmac.compare_digest(expected, clean)
+
+    def check_totp_or_token(self, code_or_token: str | None, client_key: str = "") -> tuple[bool, str]:
+        """Verify 6-digit TOTP code (or full API token) with per-IP brute-force rate limiting."""
+        now_m = time.monotonic()
+        with self._auth_lock:
+            recent = [t for t in self._failed_auth_by_ip.get(client_key, []) if (now_m - t) < 60.0]
+            self._failed_auth_by_ip[client_key] = recent
+            if len(recent) >= 6:
+                return False, "rate_limited_wait_60s"
+
+        raw = (code_or_token or "").strip()
+        totp_hex = str(self.cfg.get("totp_secret_hex") or "").strip()
+        ok = False
+        if totp_hex and verify_totp_code(totp_hex, raw):
+            ok = True
+        elif self.check_token(raw):
+            ok = True
+
+        if ok:
+            with self._auth_lock:
+                self._failed_auth_by_ip.pop(client_key, None)
+            return True, ""
+
+        with self._auth_lock:
+            self._failed_auth_by_ip.setdefault(client_key, []).append(now_m)
+        return False, "invalid_code"
 
     def check_pairing_key(self, provided: str | None) -> bool:
         expected = str(self.cfg.get("pairing_key") or "")
@@ -181,6 +273,30 @@ def make_handler(daemon: SomnusDaemon) -> type[BaseHTTPRequestHandler]:
         def _client_ip(self) -> str:
             return str(self.client_address[0]) if self.client_address else ""
 
+        def _is_proxied_remote(self) -> bool:
+            return bool(
+                self.headers.get("CF-Connecting-IP")
+                or self.headers.get("Cf-Ray")
+                or self.headers.get("X-Forwarded-For")
+                or self.headers.get("X-Forwarded-Host")
+                or self.headers.get("X-Forwarded-Proto")
+            )
+
+        def _effective_client_ip(self) -> str:
+            cf_ip = (self.headers.get("CF-Connecting-IP") or "").strip()
+            if cf_ip:
+                return cf_ip
+            xff = (self.headers.get("X-Forwarded-For") or "").split(",")[0].strip()
+            if xff:
+                return xff
+            return self._client_ip()
+
+        def _is_direct_loopback(self) -> bool:
+            return (not self._is_proxied_remote()) and _is_loopback(self._client_ip())
+
+        def _is_direct_private_lan(self) -> bool:
+            return (not self._is_proxied_remote()) and _is_private_lan(self._client_ip())
+
         def _extract_token(self, query: dict[str, list[str]]) -> str:
             auth = self.headers.get("Authorization") or ""
             if auth.lower().startswith("bearer "):
@@ -192,18 +308,17 @@ def make_handler(daemon: SomnusDaemon) -> type[BaseHTTPRequestHandler]:
             return ""
 
         def _is_authorized_read(self, query: dict[str, list[str]]) -> bool:
-            if _is_loopback(self._client_ip()):
+            if self._is_direct_loopback():
                 return True
             tok = self._extract_token(query)
             return daemon.check_token(tok)
 
         def _is_authorized_setup(self, query: dict[str, list[str]]) -> bool:
-            ip = self._client_ip()
-            if _is_loopback(ip):
+            if self._is_direct_loopback():
                 return True
             if self._is_authorized_read(query):
                 return True
-            if bool(daemon.cfg.get("lan_trust_setup", True)) and _is_private_lan(ip):
+            if bool(daemon.cfg.get("lan_trust_setup", True)) and self._is_direct_private_lan():
                 return True
             k = query.get("k", [""])[0]
             return daemon.check_pairing_key(k)
@@ -302,6 +417,18 @@ def make_handler(daemon: SomnusDaemon) -> type[BaseHTTPRequestHandler]:
 
             if path == "/api/v1/health":
                 self._send_json(HTTPStatus.OK, {"ok": True, "version": __version__, "ts": int(time.time())})
+                return
+
+            if path == "/api/v1/auth-check":
+                self._send_json(
+                    HTTPStatus.OK,
+                    {
+                        "ok": True,
+                        "authenticated": self._is_authorized_read(query),
+                        "totp_enabled": bool(str(daemon.cfg.get("totp_secret_hex") or "").strip()),
+                        "remote": self._is_proxied_remote(),
+                    },
+                )
                 return
 
             if path == "/icon.svg":
@@ -429,8 +556,8 @@ def make_handler(daemon: SomnusDaemon) -> type[BaseHTTPRequestHandler]:
                 return
 
             if path == "/":
-                setup_href = "/setup" if _is_loopback(self._client_ip()) else f"/setup?token={daemon.cfg['api_token']}"
-                tok_hint = "" if _is_loopback(self._client_ip()) else self._extract_token(query)
+                setup_href = "/setup" if self._is_direct_loopback() else f"/setup?token={daemon.cfg['api_token']}"
+                tok_hint = "" if self._is_direct_loopback() else self._extract_token(query)
                 paired_now = bool(daemon.db.get_meta("phone_paired_at"))
                 html_doc = render_dashboard_html(
                     api_token_hint=tok_hint,
@@ -467,8 +594,8 @@ def make_handler(daemon: SomnusDaemon) -> type[BaseHTTPRequestHandler]:
                     {
                         "ok": True,
                         "version": __version__,
-                        "lan_base_url": daemon.lan_base_url,
-                        "setup_url": daemon.setup_url_with_key if _is_loopback(self._client_ip()) else "/setup",
+                        "lan_base_url": "" if self._is_proxied_remote() else daemon.lan_base_url,
+                        "setup_url": daemon.setup_url_with_key if self._is_direct_loopback() else "/setup",
                         "pc_live": pc_live,
                         "phone": {
                             "paired": bool(paired_at),
@@ -601,6 +728,24 @@ def make_handler(daemon: SomnusDaemon) -> type[BaseHTTPRequestHandler]:
                 self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "invalid_json"})
                 return
 
+            if path == "/api/v1/web-auth":
+                code = str(body.get("code") or body.get("token") or "").strip()
+                ok, err = daemon.check_totp_or_token(code, client_key=self._effective_client_ip())
+                if not ok:
+                    status = HTTPStatus.TOO_MANY_REQUESTS if "rate_limited" in err else HTTPStatus.UNAUTHORIZED
+                    self._send_json(status, {"ok": False, "error": err})
+                    return
+                sess = mint_web_session_token(str(daemon.cfg["api_token"]), ttl_sec=30 * 86400)
+                self._send_json(
+                    HTTPStatus.OK,
+                    {
+                        "ok": True,
+                        "session_token": sess,
+                        "expires_in": 30 * 86400,
+                    },
+                )
+                return
+
             if path in ("/api/v1/phone/event", "/api/v1/phone/ping", "/api/v1/phone/webhook"):
                 self._handle_phone_ingest(query, body)
                 return
@@ -709,12 +854,12 @@ def make_handler(daemon: SomnusDaemon) -> type[BaseHTTPRequestHandler]:
 
         def _handle_phone_ingest(self, query: dict[str, list[str]], body: dict[str, Any]) -> None:
             tok = self._extract_token(query) or str(body.get("token") or "")
-            if not (_is_loopback(self._client_ip()) or daemon.check_token(tok)):
+            if not (self._is_direct_loopback() or daemon.check_token(tok)):
                 self._send_json(HTTPStatus.UNAUTHORIZED, {"ok": False, "error": "invalid_token"})
                 return
 
             flat_q = {k: v[0] for k, v in query.items() if v and k != "token"}
-            norm = normalize_phone_webhook(body, flat_q, client_ip=self._client_ip())
+            norm = normalize_phone_webhook(body, flat_q, client_ip=self._effective_client_ip())
             inserted = daemon.db.insert_event(
                 ts=norm["ts"],
                 source="phone",
@@ -725,7 +870,7 @@ def make_handler(daemon: SomnusDaemon) -> type[BaseHTTPRequestHandler]:
             )
             daemon.notifier.on_phone_event_received(norm)
 
-            if self._client_ip() and not _is_loopback(self._client_ip()) and not daemon.cfg.get("phone_lan_ip"):
+            if self._is_direct_private_lan() and not self._is_direct_loopback() and not daemon.cfg.get("phone_lan_ip"):
                 daemon.cfg["phone_lan_ip"] = self._client_ip()
                 save_config(daemon.cfg)
 
@@ -741,7 +886,7 @@ def make_handler(daemon: SomnusDaemon) -> type[BaseHTTPRequestHandler]:
 
         def _handle_phone_epochs(self, query: dict[str, list[str]], body: dict[str, Any]) -> None:
             tok = self._extract_token(query) or str(body.get("token") or "")
-            if not (_is_loopback(self._client_ip()) or daemon.check_token(tok)):
+            if not (self._is_direct_loopback() or daemon.check_token(tok)):
                 self._send_json(HTTPStatus.UNAUTHORIZED, {"ok": False, "error": "invalid_token"})
                 return
             raw_epochs = body.get("epochs")
@@ -771,7 +916,7 @@ def make_handler(daemon: SomnusDaemon) -> type[BaseHTTPRequestHandler]:
 
         def _handle_aranet_reading(self, query: dict[str, list[str]], body: dict[str, Any]) -> None:
             tok = self._extract_token(query) or str(body.get("token") or "")
-            if not (_is_loopback(self._client_ip()) or daemon.check_token(tok)):
+            if not (self._is_direct_loopback() or daemon.check_token(tok)):
                 self._send_json(HTTPStatus.UNAUTHORIZED, {"ok": False, "error": "invalid_token"})
                 return
             raw_list = body.get("readings")

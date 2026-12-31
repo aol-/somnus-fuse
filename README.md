@@ -41,6 +41,7 @@ cd somnus-fuse
 somnus-fuse status [--json] [--days 14] # Show live PC state, Android link, Aranet4 BLE, event counts & SRI/drift snapshot
 somnus-fuse aranet-scan                 # Immediate passive BLE scan for nearby Aranet4 (0x0702)
 somnus-fuse aranet-import history.csv   # Backfill exported Aranet4 app CSV history into SQLite
+somnus-fuse export-portal-html --out ./portal/index.html --api-base /sleep  # Export TOTP-gated remote web observatory
 somnus-fuse backfill --days 45          # Backfill historical systemd idle-watcher logs
 somnus-fuse report --days 30            # Print Markdown sleep habits report (saves to ~/.local/share/somnus-fuse/reports/)
 somnus-fuse report --format json        # Emit full structured JSON telemetry & nightly arrays

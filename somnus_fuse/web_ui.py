@@ -26,21 +26,65 @@ ICON_SVG = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
 </svg>"""
 
 
-def render_dashboard_html(*, api_token_hint: str = "", lan_setup_url: str = "", phone_paired: bool = False) -> str:
-    """Render the interactive local + mobile PWA sleep habits observatory."""
+def render_dashboard_html(
+    *,
+    api_token_hint: str = "",
+    lan_setup_url: str = "",
+    phone_paired: bool = False,
+    api_base: str = "",
+    remote_totp_gate: bool = False,
+    portal_return_url: str = "",
+) -> str:
+    """Render the interactive local, mobile PWA, or remote TOTP-gated sleep observatory."""
     safe_setup = html.escape(lan_setup_url)
     token_hint_js = json.dumps(api_token_hint or "")
+    api_base_js = json.dumps((api_base or "").rstrip("/"))
+    remote_gate_js = "true" if remote_totp_gate else "false"
     init_phone_cls = "pill ok" if phone_paired else "pill warn"
     init_phone_txt = "ANDROID: LINKED" if phone_paired else "ANDROID: PROBING"
+    icon_data_uri = "data:image/svg+xml;utf8," + quote(ICON_SVG)
+    head_links = (
+        f'<meta name="robots" content="noindex, nofollow, noarchive">\n  <link rel="icon" type="image/svg+xml" href="{icon_data_uri}">'
+        if remote_totp_gate
+        else '<link rel="manifest" href="/manifest.webmanifest">\n  <link rel="icon" type="image/svg+xml" href="/icon.svg">'
+    )
+    brand_img_src = icon_data_uri if remote_totp_gate else "/icon.svg"
+    pair_or_return_btn = (
+        f'<a class="btn" href="{html.escape(portal_return_url or "https://yuup.com/")}">&larr; YUUP.COM</a>'
+        '<button type="button" id="btnLockPortal">🔒 Lock</button>'
+        if remote_totp_gate
+        else f'<a class="btn btn-accent" href="{safe_setup or "/setup"}">📱 Pair Android</a>'
+    )
+    totp_overlay_html = (
+        """
+  <div id="totpOverlay" style="position:fixed;inset:0;z-index:2000;background:rgba(5,9,18,0.95);backdrop-filter:blur(16px);display:flex;align-items:center;justify-content:center;padding:20px;">
+    <div style="width:100%;max-width:420px;padding:34px 28px;text-align:center;background:linear-gradient(180deg,#111d34,#09101f);border:1px solid rgba(56,189,248,0.38);border-radius:14px;box-shadow:0 28px 80px rgba(0,0,0,0.75);">
+      <div style="display:inline-block;font-family:var(--mono);font-size:0.68rem;letter-spacing:0.12em;color:var(--amber);background:rgba(251,191,36,0.12);border:1px solid rgba(251,191,36,0.4);padding:4px 11px;border-radius:999px;margin-bottom:14px;">256-BIT TOTP PROTOCOL</div>
+      <div style="font-family:var(--mono);font-size:1.15rem;font-weight:800;letter-spacing:0.06em;color:#fff;margin-bottom:8px;">SLEEP // YUUP.COM</div>
+      <p style="font-size:0.82rem;color:var(--muted);line-height:1.5;margin-bottom:22px;">Enter the 6-digit verification code from your Authenticator app to access your live Somnus Fuse sleep, cough &amp; Aranet4 telemetry.</p>
+      <div id="totpDigits" style="display:flex;justify-content:center;gap:8px;margin-bottom:16px;">
+        <input class="totp-box" type="text" inputmode="numeric" maxlength="1" autocomplete="one-time-code" aria-label="Digit 1">
+        <input class="totp-box" type="text" inputmode="numeric" maxlength="1" aria-label="Digit 2">
+        <input class="totp-box" type="text" inputmode="numeric" maxlength="1" aria-label="Digit 3">
+        <input class="totp-box" type="text" inputmode="numeric" maxlength="1" aria-label="Digit 4">
+        <input class="totp-box" type="text" inputmode="numeric" maxlength="1" aria-label="Digit 5">
+        <input class="totp-box" type="text" inputmode="numeric" maxlength="1" aria-label="Digit 6">
+      </div>
+      <div id="totpStatus" style="font-family:var(--mono);font-size:0.76rem;min-height:18px;color:var(--muted);margin-bottom:14px;">Checking active 30-day session...</div>
+      <a href="https://yuup.com/" style="font-family:var(--mono);font-size:0.74rem;color:var(--muted);text-decoration:none;">&larr; RETURN TO YUUP.COM</a>
+    </div>
+  </div>"""
+        if remote_totp_gate
+        else ""
+    )
     return f"""<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Somnus Fuse // Passive PC + Android Sleep Observatory</title>
+  <title>Somnus Fuse // Passive PC + Android + Aranet4 Sleep Observatory</title>
   <meta name="theme-color" content="#060b14">
-  <link rel="manifest" href="/manifest.webmanifest">
-  <link rel="icon" type="image/svg+xml" href="/icon.svg">
+  {head_links}
   <style>
     :root {{
       --bg: #060b14;
@@ -268,6 +312,11 @@ def render_dashboard_html(*, api_token_hint: str = "", lan_setup_url: str = "", 
       font-size: 0.78rem; color: var(--muted); margin-bottom: 14px; font-weight: 600;
     }}
     details.classic-drawer > summary:hover {{ border-color: var(--cyan); color: var(--text); }}
+    .totp-box {{
+      width: 45px; height: 54px; text-align: center; font-family: var(--mono); font-size: 1.35rem; font-weight: 800;
+      color: var(--emerald); background: #060b14; border: 1px solid var(--border-hi); border-radius: 9px; outline: none;
+    }}
+    .totp-box:focus {{ border-color: var(--cyan); box-shadow: 0 0 14px rgba(56, 189, 248, 0.28); }}
 
     @media print {{
       body {{ background: #fff; color: #0f172a; padding: 0; }}
@@ -278,13 +327,14 @@ def render_dashboard_html(*, api_token_hint: str = "", lan_setup_url: str = "", 
   </style>
 </head>
 <body>
-  <div class="container">
+  {totp_overlay_html}
+  <div class="container" id="appContainer" style="{'display:none;' if remote_totp_gate else ''}">
     <header class="topbar">
       <div class="brand">
-        <img src="/icon.svg" alt="Somnus Fuse icon">
+        <img src="{brand_img_src}" alt="Somnus Fuse icon">
         <div>
           <h1>Somnus Fuse <span style="color:var(--cyan);font-family:var(--mono);font-size:0.8rem;">v{__version__}</span></h1>
-          <div class="sub" id="statusSub">PASSIVE PC + ANDROID CIRCADIAN SLEEP OBSERVATORY</div>
+          <div class="sub" id="statusSub">PASSIVE PC + ANDROID + ARANET4 SLEEP OBSERVATORY</div>
         </div>
       </div>
       <div class="toolbar">
@@ -297,7 +347,7 @@ def render_dashboard_html(*, api_token_hint: str = "", lan_setup_url: str = "", 
           <option value="30">Last 30 Nights</option>
           <option value="60">Last 60 Nights</option>
         </select>
-        <a class="btn btn-accent" href="{safe_setup or '/setup'}">📱 Pair Android</a>
+        {pair_or_return_btn}
         <button type="button" id="btnSettings">⚙ Targets</button>
         <button type="button" id="btnExportMd">⬇ Report (.md)</button>
         <button type="button" onclick="window.print()">🖨 Print / PDF</button>
@@ -530,6 +580,8 @@ def render_dashboard_html(*, api_token_hint: str = "", lan_setup_url: str = "", 
 
   <script>
     const SERVER_TOKEN_HINT = {token_hint_js};
+    const API_BASE = {api_base_js};
+    const REMOTE_TOTP_GATE = {remote_gate_js};
     const urlParams = new URLSearchParams(window.location.search);
     function safeGetStorage(k) {{
       try {{ return localStorage.getItem(k); }} catch (e) {{ return null; }}
@@ -537,11 +589,16 @@ def render_dashboard_html(*, api_token_hint: str = "", lan_setup_url: str = "", 
     function safeSetStorage(k, v) {{
       try {{ localStorage.setItem(k, v); }} catch (e) {{}}
     }}
+    function safeRemoveStorage(k) {{
+      try {{ localStorage.removeItem(k); }} catch (e) {{}}
+    }}
     const incomingTok = urlParams.get('token') || SERVER_TOKEN_HINT || '';
     if (incomingTok) {{
       safeSetStorage('somnus_api_token', incomingTok);
     }}
-    const API_TOKEN = incomingTok || safeGetStorage('somnus_api_token') || '';
+    let API_TOKEN = REMOTE_TOTP_GATE
+      ? (safeGetStorage('somnus_web_session') || incomingTok || '')
+      : (incomingTok || safeGetStorage('somnus_api_token') || '');
 
     function apiHeaders() {{
       const h = {{ 'Content-Type': 'application/json' }};
@@ -550,9 +607,10 @@ def render_dashboard_html(*, api_token_hint: str = "", lan_setup_url: str = "", 
     }}
 
     function withTokenUrl(path) {{
-      if (!API_TOKEN) return path;
-      const sep = path.includes('?') ? '&' : '?';
-      return path + sep + 'token=' + encodeURIComponent(API_TOKEN);
+      const fullPath = (API_BASE && path.startsWith('/api/')) ? (API_BASE + path) : path;
+      if (!API_TOKEN) return fullPath;
+      const sep = fullPath.includes('?') ? '&' : '?';
+      return fullPath + sep + 'token=' + encodeURIComponent(API_TOKEN);
     }}
 
     function fmtDur(min) {{
@@ -601,6 +659,10 @@ def render_dashboard_html(*, api_token_hint: str = "", lan_setup_url: str = "", 
         fetch(withTokenUrl(`/api/v1/report?days=${{days}}`), {{ headers: apiHeaders() }}),
         fetch(withTokenUrl(`/api/v1/aranet/history?hours=${{envHours}}`), {{ headers: apiHeaders() }})
       ]);
+      if (repRes.status === 401 && REMOTE_TOTP_GATE) {{
+        lockRemotePortal('Session expired — enter 6-digit code to unlock.');
+        return;
+      }}
       if (!repRes.ok) return;
       const rep = await repRes.json();
       const envHist = envRes.ok ? await envRes.json() : null;
@@ -1870,8 +1932,7 @@ def render_dashboard_html(*, api_token_hint: str = "", lan_setup_url: str = "", 
 
     document.getElementById('btnExportMd').addEventListener('click', () => {{
       const days = document.getElementById('daysSelect').value || 30;
-      const tok = API_TOKEN ? `&token=${{encodeURIComponent(API_TOKEN)}}` : '';
-      window.open(`/api/v1/report.md?days=${{days}}${{tok}}`, '_blank');
+      window.open(withTokenUrl(`/api/v1/report.md?days=${{days}}`), '_blank');
     }});
 
     document.getElementById('daysSelect').addEventListener('change', loadDashboard);
@@ -1961,13 +2022,122 @@ def render_dashboard_html(*, api_token_hint: str = "", lan_setup_url: str = "", 
       loadDashboard();
     }});
 
-    // Passive mobile PWA visibility check-in when opened on an Android device
-    if (/Android/i.test(navigator.userAgent || '') && API_TOKEN) {{
-      fetch(`/api/v1/phone/ping?token=${{encodeURIComponent(API_TOKEN)}}&e=pwa_open`, {{ method: 'POST' }}).catch(() => {{}});
+    // Passive mobile PWA visibility check-in when opened on an Android device on local LAN
+    if (!REMOTE_TOTP_GATE && /Android/i.test(navigator.userAgent || '') && API_TOKEN) {{
+      fetch(withTokenUrl('/api/v1/phone/ping?e=pwa_open'), {{ method: 'POST' }}).catch(() => {{}});
     }}
 
-    loadDashboard();
-    setInterval(() => {{ if (!document.hidden) loadDashboard(); }}, 30000);
+    let pollIntervalId = null;
+    function startDashboardPolling() {{
+      loadDashboard();
+      if (!pollIntervalId) {{
+        pollIntervalId = setInterval(() => {{ if (!document.hidden) loadDashboard(); }}, 30000);
+      }}
+    }}
+
+    function unlockRemotePortal() {{
+      const ov = document.getElementById('totpOverlay');
+      const app = document.getElementById('appContainer');
+      if (ov) ov.style.display = 'none';
+      if (app) app.style.display = 'block';
+      startDashboardPolling();
+    }}
+
+    function lockRemotePortal(msg) {{
+      if (pollIntervalId) {{ clearInterval(pollIntervalId); pollIntervalId = null; }}
+      API_TOKEN = '';
+      safeRemoveStorage('somnus_web_session');
+      const ov = document.getElementById('totpOverlay');
+      const app = document.getElementById('appContainer');
+      const st = document.getElementById('totpStatus');
+      if (app) app.style.display = 'none';
+      if (ov) ov.style.display = 'flex';
+      if (st) {{ st.style.color = 'var(--muted)'; st.textContent = msg || 'Awaiting 6-digit Authenticator code...'; }}
+      const boxes = document.querySelectorAll('.totp-box');
+      boxes.forEach(b => {{ b.value = ''; }});
+      if (boxes[0]) boxes[0].focus();
+    }}
+
+    async function initRemoteGate() {{
+      const lockBtn = document.getElementById('btnLockPortal');
+      if (lockBtn) lockBtn.addEventListener('click', () => lockRemotePortal('Locked. Enter 6-digit code to unlock.'));
+
+      const boxes = Array.from(document.querySelectorAll('.totp-box'));
+      const stEl = document.getElementById('totpStatus');
+
+      async function submitTotpCode() {{
+        const code = boxes.map(b => b.value.trim()).join('');
+        if (code.length !== 6) return;
+        stEl.style.color = 'var(--cyan)';
+        stEl.textContent = 'Verifying cryptographic TOTP signature...';
+        try {{
+          const res = await fetch((API_BASE || '') + '/api/v1/web-auth', {{
+            method: 'POST',
+            headers: {{ 'Content-Type': 'application/json' }},
+            body: JSON.stringify({{ code }})
+          }});
+          const j = await res.json().catch(() => ({{}}));
+          if (res.ok && j.ok && j.session_token) {{
+            API_TOKEN = j.session_token;
+            safeSetStorage('somnus_web_session', j.session_token);
+            stEl.style.color = 'var(--emerald)';
+            stEl.textContent = 'Authorized (30-day session). Loading live telemetry...';
+            setTimeout(unlockRemotePortal, 180);
+          }} else {{
+            stEl.style.color = 'var(--coral)';
+            stEl.textContent = res.status === 429 ? 'Too many attempts — wait 60s.' : 'Invalid 6-digit code.';
+            boxes.forEach(b => {{ b.value = ''; }});
+            if (boxes[0]) boxes[0].focus();
+          }}
+        }} catch (err) {{
+          stEl.style.color = 'var(--coral)';
+          stEl.textContent = 'Home Somnus Fuse relay offline or unreachable.';
+        }}
+      }}
+
+      boxes.forEach((inp, idx) => {{
+        inp.addEventListener('input', () => {{
+          inp.value = inp.value.replace(/[^0-9]/g, '').slice(0, 1);
+          if (inp.value && idx < boxes.length - 1) boxes[idx + 1].focus();
+          submitTotpCode();
+        }});
+        inp.addEventListener('keydown', (e) => {{
+          if (e.key === 'Backspace' && !inp.value && idx > 0) boxes[idx - 1].focus();
+        }});
+        inp.addEventListener('paste', (e) => {{
+          e.preventDefault();
+          const pasted = (e.clipboardData.getData('text') || '').replace(/[^0-9]/g, '').slice(0, 6);
+          if (pasted.length === 6) {{
+            boxes.forEach((el, i) => {{ el.value = pasted[i] || ''; }});
+            submitTotpCode();
+          }}
+        }});
+      }});
+
+      if (API_TOKEN) {{
+        try {{
+          const r = await fetch(withTokenUrl('/api/v1/auth-check'), {{ headers: apiHeaders(), cache: 'no-store' }});
+          const j = await r.json();
+          if (r.ok && j.authenticated) {{
+            unlockRemotePortal();
+            return;
+          }}
+        }} catch (err) {{
+          if (stEl) {{
+            stEl.style.color = 'var(--coral)';
+            stEl.textContent = 'Home Somnus Fuse relay unreachable — check PC / tunnel.';
+          }}
+          return;
+        }}
+      }}
+      lockRemotePortal('Awaiting 6-digit Authenticator code...');
+    }}
+
+    if (REMOTE_TOTP_GATE) {{
+      initRemoteGate();
+    }} else {{
+      startDashboardPolling();
+    }}
   </script>
 </body>
 </html>

@@ -28,6 +28,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "privacy_strip_titles": True,
     "lan_trust_setup": True,
     "aranet4_ble_enabled": True,
+    "totp_secret_hex": "",
     "api_token": "",
     "pairing_key": "",
 }
@@ -161,6 +162,8 @@ def load_config(config_path: Path | None = None) -> dict[str, Any]:
         runtime_cfg["discord_webhook_url"] = os.environ["SOMNUS_DISCORD_WEBHOOK"]
     if os.environ.get("SOMNUS_API_TOKEN"):
         runtime_cfg["api_token"] = os.environ["SOMNUS_API_TOKEN"]
+    if os.environ.get("SOMNUS_TOTP_HEX"):
+        runtime_cfg["totp_secret_hex"] = os.environ["SOMNUS_TOTP_HEX"].strip()
 
     return runtime_cfg
 

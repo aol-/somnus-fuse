@@ -759,7 +759,7 @@ class TestSomnusFuse(unittest.TestCase):
                     rc = cli_main(["status", "--json", "--days", "7"])
                 self.assertEqual(rc, 0)
                 st = json.loads(buf.getvalue())
-                self.assertEqual(st["version"], "1.6.0")
+                self.assertEqual(st["version"], "1.7.0")
                 self.assertIsNotNone(st["sleep_analytics"])
                 self.assertGreaterEqual(st["sleep_analytics"]["completed_nights"], 2)
                 self.assertIsNotNone(st["sleep_analytics"]["sleep_regularity_index"])
@@ -769,6 +769,90 @@ class TestSomnusFuse(unittest.TestCase):
                 with contextlib.redirect_stderr(err_buf):
                     rc_bad = cli_main(["report", "--days", "0", "--no-backfill"])
                 self.assertEqual(rc_bad, 2)
+
+                # Export remote TOTP-gated portal HTML
+                portal_out = Path(tmp) / "portal" / "index.html"
+                rc_exp = cli_main(["export-portal-html", "--out", str(portal_out), "--api-base", "/sleep"])
+                self.assertEqual(rc_exp, 0)
+                portal_html = portal_out.read_text(encoding="utf-8")
+                self.assertIn("256-BIT TOTP PROTOCOL", portal_html)
+                self.assertIn("const REMOTE_TOTP_GATE = true;", portal_html)
+
+    def test_remote_proxy_totp_auth_blocks_unauthenticated_tunnel_traffic(self) -> None:
+        import time as _time
+        from somnus_fuse.server import compute_totp_code, verify_totp_code, verify_web_session_token
+
+        # Use standard RFC-6238 test secret ("12345678901234567890" -> hex)
+        rfc_secret = b"12345678901234567890"
+        rfc_hex = rfc_secret.hex()
+        now_ts = int(_time.time())
+        valid_code = compute_totp_code(rfc_secret, now_ts // 30)
+        self.assertTrue(verify_totp_code(rfc_hex, valid_code, now_ts=now_ts))
+        self.assertFalse(verify_totp_code(rfc_hex, "000000" if valid_code != "000000" else "999999", now_ts=now_ts))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            db = SomnusDB(Path(tmp) / "proxy.db")
+            cfg = dict(DEFAULT_CONFIG)
+            cfg["api_token"] = "api_tok_remote_test_999"
+            cfg["totp_secret_hex"] = rfc_hex
+            cfg["aranet4_ble_enabled"] = False
+            daemon = SomnusDaemon(db, cfg)
+            httpd = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(daemon))
+            port = httpd.server_address[1]
+            t = threading.Thread(target=httpd.serve_forever, daemon=True)
+            t.start()
+            try:
+                # 1. Direct local loopback (no CF-Connecting-IP) remains seamless
+                with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/v1/status", timeout=3) as r:
+                    self.assertEqual(r.status, 200)
+
+                # 2. Proxied remote request (CF-Connecting-IP present) MUST reject unauthenticated access (401)
+                proxied_req = urllib.request.Request(
+                    f"http://127.0.0.1:{port}/api/v1/status",
+                    headers={"CF-Connecting-IP": "203.0.113.42"},
+                )
+                with self.assertRaises(urllib.error.HTTPError) as ctx:
+                    urllib.request.urlopen(proxied_req, timeout=3)
+                self.assertEqual(ctx.exception.code, 401)
+                ctx.exception.close()
+
+                # 3. Proxied /api/v1/auto-pair MUST also reject unauthenticated remote callers (401)
+                proxied_pair = urllib.request.Request(
+                    f"http://127.0.0.1:{port}/api/v1/auto-pair",
+                    headers={"CF-Connecting-IP": "203.0.113.42"},
+                )
+                with self.assertRaises(urllib.error.HTTPError) as ctx_p:
+                    urllib.request.urlopen(proxied_pair, timeout=3)
+                self.assertEqual(ctx_p.exception.code, 401)
+                ctx_p.exception.close()
+
+                # 4. Exchange 6-digit TOTP code via /api/v1/web-auth -> receive 30-day session token
+                code_now = compute_totp_code(rfc_secret, int(_time.time()) // 30)
+                auth_req = urllib.request.Request(
+                    f"http://127.0.0.1:{port}/api/v1/web-auth",
+                    data=json.dumps({"code": code_now}).encode("utf-8"),
+                    headers={"Content-Type": "application/json", "CF-Connecting-IP": "203.0.113.42"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(auth_req, timeout=3) as r:
+                    auth_body = json.loads(r.read().decode())
+                    self.assertTrue(auth_body["ok"])
+                    sess_tok = auth_body["session_token"]
+                    self.assertTrue(verify_web_session_token(cfg["api_token"], sess_tok))
+
+                # 5. Proxied request WITH Bearer session_token succeeds (200) and redacts lan_base_url
+                authed_req = urllib.request.Request(
+                    f"http://127.0.0.1:{port}/api/v1/status",
+                    headers={"CF-Connecting-IP": "203.0.113.42", "Authorization": f"Bearer {sess_tok}"},
+                )
+                with urllib.request.urlopen(authed_req, timeout=3) as r:
+                    st_data = json.loads(r.read().decode())
+                    self.assertTrue(st_data["ok"])
+                    self.assertEqual(st_data["lan_base_url"], "")
+            finally:
+                daemon.stop()
+                httpd.shutdown()
+                httpd.server_close()
 
 
 if __name__ == "__main__":

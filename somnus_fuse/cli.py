@@ -18,6 +18,7 @@ from .collectors import backfill_from_journal, normalize_phone_webhook, probe_pc
 from .config import detect_lan_ip, get_data_dir, load_config, save_config
 from .db import SomnusDB
 from .server import run_server
+from .web_ui import render_dashboard_html
 
 
 def _atomic_write_text(path: Path, text: str) -> None:
@@ -79,6 +80,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_aimp = sub.add_parser("aranet-import", help="Import historical Aranet4 app CSV export into SQLite")
     p_aimp.add_argument("csv_file", help="Path to exported Aranet4 .csv file")
     p_aimp.add_argument("--device-name", default="Aranet4", help="Device label (default: Aranet4)")
+
+    p_portal = sub.add_parser("export-portal-html", help="Export TOTP-gated remote web observatory HTML (e.g. for Cloudflare Pages)")
+    p_portal.add_argument("--out", required=True, help="Destination HTML file path")
+    p_portal.add_argument("--api-base", default="/sleep", help="Remote Worker API prefix (default: /sleep)")
+    p_portal.add_argument("--return-url", default="https://yuup.com/", help="Return portal link URL")
 
     return p
 
@@ -293,6 +299,19 @@ def main(argv: list[str] | None = None) -> int:
         rows = parse_aranet4_csv(csv_path.read_text(encoding="utf-8", errors="replace"), device_name=dev_name)
         imported = db.upsert_env_readings(rows)
         print(f"[somnus-fuse] Imported {imported} Aranet4 1-minute readings from {csv_path} (total stored: {db.env_count()}).")
+        return 0
+
+    if cmd == "export-portal-html":
+        html_doc = render_dashboard_html(
+            phone_paired=True,
+            api_base=args.api_base,
+            remote_totp_gate=True,
+            portal_return_url=args.return_url,
+        )
+        out_path = Path(args.out).expanduser()
+        _atomic_write_text(out_path, html_doc)
+        os.chmod(out_path, 0o644)
+        print(f"[somnus-fuse] Exported remote TOTP-gated observatory HTML to {out_path}")
         return 0
 
     save_config(cfg)
