@@ -759,7 +759,7 @@ class TestSomnusFuse(unittest.TestCase):
                     rc = cli_main(["status", "--json", "--days", "7"])
                 self.assertEqual(rc, 0)
                 st = json.loads(buf.getvalue())
-                self.assertEqual(st["version"], "1.7.1")
+                self.assertEqual(st["version"], "1.8.0")
                 self.assertIsNotNone(st["sleep_analytics"])
                 self.assertGreaterEqual(st["sleep_analytics"]["completed_nights"], 2)
                 self.assertIsNotNone(st["sleep_analytics"]["sleep_regularity_index"])
@@ -786,6 +786,10 @@ class TestSomnusFuse(unittest.TestCase):
                 self.assertNotIn("256-BIT TOTP PROTOCOL", pub_html)
                 self.assertIn("const REMOTE_PORTAL = true;", pub_html)
                 self.assertIn("const REMOTE_TOTP_GATE = false;", pub_html)
+                self.assertIn("CLINICAL BATHYMETRIC POLYSOMNOGRAM", pub_html)
+                self.assertNotIn("Comfort Horizon", pub_html)
+                self.assertNotIn("Chrono-Dial", pub_html)
+                self.assertNotIn("studioTabs", pub_html)
 
     def test_remote_proxy_totp_auth_blocks_unauthenticated_tunnel_traffic(self) -> None:
         import time as _time
