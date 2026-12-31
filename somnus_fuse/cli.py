@@ -81,10 +81,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_aimp.add_argument("csv_file", help="Path to exported Aranet4 .csv file")
     p_aimp.add_argument("--device-name", default="Aranet4", help="Device label (default: Aranet4)")
 
-    p_portal = sub.add_parser("export-portal-html", help="Export TOTP-gated remote web observatory HTML (e.g. for Cloudflare Pages)")
+    p_portal = sub.add_parser("export-portal-html", help="Export remote web observatory HTML (open public or TOTP-gated)")
     p_portal.add_argument("--out", required=True, help="Destination HTML file path")
     p_portal.add_argument("--api-base", default="/sleep", help="Remote Worker API prefix (default: /sleep)")
     p_portal.add_argument("--return-url", default="https://yuup.com/", help="Return portal link URL")
+    p_portal.add_argument("--public", action="store_true", help="Export open public observatory without upfront TOTP lock overlay")
 
     return p
 
@@ -302,16 +303,19 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if cmd == "export-portal-html":
+        is_pub = bool(getattr(args, "public", False))
         html_doc = render_dashboard_html(
             phone_paired=True,
             api_base=args.api_base,
-            remote_totp_gate=True,
+            remote_totp_gate=not is_pub,
+            remote_public_portal=is_pub,
             portal_return_url=args.return_url,
         )
         out_path = Path(args.out).expanduser()
         _atomic_write_text(out_path, html_doc)
         os.chmod(out_path, 0o644)
-        print(f"[somnus-fuse] Exported remote TOTP-gated observatory HTML to {out_path}")
+        mode_lbl = "open public" if is_pub else "TOTP-gated"
+        print(f"[somnus-fuse] Exported remote {mode_lbl} observatory HTML to {out_path}")
         return 0
 
     save_config(cfg)

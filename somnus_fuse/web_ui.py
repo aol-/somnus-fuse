@@ -33,28 +33,36 @@ def render_dashboard_html(
     phone_paired: bool = False,
     api_base: str = "",
     remote_totp_gate: bool = False,
+    remote_public_portal: bool = False,
     portal_return_url: str = "",
 ) -> str:
-    """Render the interactive local, mobile PWA, or remote TOTP-gated sleep observatory."""
+    """Render the interactive local, mobile PWA, open public portal, or remote TOTP-gated sleep observatory."""
     safe_setup = html.escape(lan_setup_url)
     token_hint_js = json.dumps(api_token_hint or "")
     api_base_js = json.dumps((api_base or "").rstrip("/"))
+    is_remote_portal = bool(remote_totp_gate or remote_public_portal or api_base)
+    remote_portal_js = "true" if is_remote_portal else "false"
     remote_gate_js = "true" if remote_totp_gate else "false"
     init_phone_cls = "pill ok" if phone_paired else "pill warn"
     init_phone_txt = "ANDROID: LINKED" if phone_paired else "ANDROID: PROBING"
     icon_data_uri = "data:image/svg+xml;utf8," + quote(ICON_SVG)
     head_links = (
         f'<meta name="robots" content="noindex, nofollow, noarchive">\n  <link rel="icon" type="image/svg+xml" href="{icon_data_uri}">'
-        if remote_totp_gate
+        if is_remote_portal
         else '<link rel="manifest" href="/manifest.webmanifest">\n  <link rel="icon" type="image/svg+xml" href="/icon.svg">'
     )
-    brand_img_src = icon_data_uri if remote_totp_gate else "/icon.svg"
-    pair_or_return_btn = (
-        f'<a class="btn" href="{html.escape(portal_return_url or "https://yuup.com/")}">&larr; YUUP.COM</a>'
-        '<button type="button" id="btnLockPortal">🔒 Lock</button>'
-        if remote_totp_gate
-        else f'<a class="btn btn-accent" href="{safe_setup or "/setup"}">📱 Pair Android</a>'
-    )
+    brand_img_src = icon_data_uri if is_remote_portal else "/icon.svg"
+    if remote_totp_gate:
+        pair_or_return_btn = (
+            f'<a class="btn" href="{html.escape(portal_return_url or "https://yuup.com/")}">&larr; YUUP.COM</a>'
+            '<button type="button" id="btnLockPortal">🔒 Lock</button>'
+        )
+    elif is_remote_portal:
+        pair_or_return_btn = (
+            f'<a class="btn" href="{html.escape(portal_return_url or "https://yuup.com/")}">&larr; YUUP.COM</a>'
+        )
+    else:
+        pair_or_return_btn = f'<a class="btn btn-accent" href="{safe_setup or "/setup"}">📱 Pair Android</a>'
     totp_overlay_html = (
         """
   <div id="totpOverlay" style="position:fixed;inset:0;z-index:2000;background:rgba(5,9,18,0.95);backdrop-filter:blur(16px);display:flex;align-items:center;justify-content:center;padding:20px;">
@@ -581,6 +589,7 @@ def render_dashboard_html(
   <script>
     const SERVER_TOKEN_HINT = {token_hint_js};
     const API_BASE = {api_base_js};
+    const REMOTE_PORTAL = {remote_portal_js};
     const REMOTE_TOTP_GATE = {remote_gate_js};
     const urlParams = new URLSearchParams(window.location.search);
     function safeGetStorage(k) {{
@@ -596,7 +605,7 @@ def render_dashboard_html(
     if (incomingTok) {{
       safeSetStorage('somnus_api_token', incomingTok);
     }}
-    let API_TOKEN = REMOTE_TOTP_GATE
+    let API_TOKEN = REMOTE_PORTAL
       ? (safeGetStorage('somnus_web_session') || incomingTok || '')
       : (incomingTok || safeGetStorage('somnus_api_token') || '');
 
@@ -611,6 +620,35 @@ def render_dashboard_html(
       if (!API_TOKEN) return fullPath;
       const sep = fullPath.includes('?') ? '&' : '?';
       return fullPath + sep + 'token=' + encodeURIComponent(API_TOKEN);
+    }}
+
+    async function authedPost(path, payload) {{
+      let res = await fetch(withTokenUrl(path), {{
+        method: 'POST',
+        headers: apiHeaders(),
+        body: payload !== undefined ? JSON.stringify(payload) : undefined
+      }});
+      if (res.status === 401 && REMOTE_PORTAL) {{
+        const pin = (window.prompt('Admin write protection — enter 6-digit Authenticator code to save changes:') || '').replace(/[^0-9]/g, '');
+        if (pin.length === 6) {{
+          const authRes = await fetch((API_BASE || '') + '/api/v1/web-auth', {{
+            method: 'POST',
+            headers: {{ 'Content-Type': 'application/json' }},
+            body: JSON.stringify({{ code: pin }})
+          }});
+          const aj = await authRes.json().catch(() => ({{}}));
+          if (authRes.ok && aj.ok && aj.session_token) {{
+            API_TOKEN = aj.session_token;
+            safeSetStorage('somnus_web_session', aj.session_token);
+            res = await fetch(withTokenUrl(path), {{
+              method: 'POST',
+              headers: apiHeaders(),
+              body: payload !== undefined ? JSON.stringify(payload) : undefined
+            }});
+          }}
+        }}
+      }}
+      return res;
     }}
 
     function fmtDur(min) {{
@@ -702,11 +740,11 @@ def render_dashboard_html(
         phPill.innerHTML = `<span class="dot"></span> ANDROID: ${{modeTxt}}`;
         phPill.className = 'pill ok';
         banner.classList.remove('visible');
-        if (upgBanner) upgBanner.classList.toggle('visible', epCnt === 0);
+        if (upgBanner) upgBanner.classList.toggle('visible', !REMOTE_PORTAL && epCnt === 0);
       }} else {{
         phPill.innerHTML = '<span class="dot"></span> ANDROID: UNPAIRED';
         phPill.className = 'pill warn';
-        banner.classList.add('visible');
+        banner.classList.toggle('visible', !REMOTE_PORTAL);
         if (upgBanner) upgBanner.classList.remove('visible');
       }}
       const arPill = document.getElementById('aranetPill');
@@ -1891,16 +1929,12 @@ def render_dashboard_html(
       const mhVal = document.getElementById('noteManualHours').value;
       const tags = Array.from(document.querySelectorAll('#tagChips .tag-chip.active')).map(c => c.dataset.tag);
       const notes = document.getElementById('noteText').value;
-      await fetch(withTokenUrl('/api/v1/notes'), {{
-        method: 'POST',
-        headers: apiHeaders(),
-        body: JSON.stringify({{
-          night_date,
-          quality_rating: rVal ? Number(rVal) : null,
-          manual_sleep_hours: mhVal !== '' ? Number(mhVal) : null,
-          tags,
-          notes
-        }})
+      await authedPost('/api/v1/notes', {{
+        night_date,
+        quality_rating: rVal ? Number(rVal) : null,
+        manual_sleep_hours: mhVal !== '' ? Number(mhVal) : null,
+        tags,
+        notes
       }});
       document.getElementById('noteModal').close();
       loadDashboard();
@@ -1917,14 +1951,10 @@ def render_dashboard_html(
 
     document.getElementById('settingsForm').addEventListener('submit', async (e) => {{
       e.preventDefault();
-      await fetch(withTokenUrl('/api/v1/settings'), {{
-        method: 'POST',
-        headers: apiHeaders(),
-        body: JSON.stringify({{
-          target_sleep_hours: Number(document.getElementById('inTargetHours').value),
-          target_bedtime: document.getElementById('inTargetBed').value,
-          target_wake: document.getElementById('inTargetWake').value
-        }})
+      await authedPost('/api/v1/settings', {{
+        target_sleep_hours: Number(document.getElementById('inTargetHours').value),
+        target_bedtime: document.getElementById('inTargetBed').value,
+        target_wake: document.getElementById('inTargetWake').value
       }});
       document.getElementById('settingsModal').close();
       loadDashboard();
@@ -1972,11 +2002,14 @@ def render_dashboard_html(
       msg.style.color = 'var(--cyan)';
       msg.textContent = 'Scanning passive BLE (0x0702) for nearby Aranet4...';
       try {{
-        const res = await fetch(withTokenUrl('/api/v1/aranet/scan'), {{ method: 'POST', headers: apiHeaders() }});
+        const res = await authedPost('/api/v1/aranet/scan');
         const j = await res.json();
         if (res.ok && j.latest) {{
           msg.style.color = 'var(--emerald)';
           msg.textContent = `✓ Live BLE captured from ${{j.latest.device_name}}: ${{j.latest.co2_ppm}} ppm CO2, ${{Number(j.latest.temp_f).toFixed(1)}}°F (${{Number(j.latest.temp_c).toFixed(1)}}°C), ${{j.latest.humidity_pct}}% RH`;
+        }} else if (res.status === 401) {{
+          msg.style.color = 'var(--amber)';
+          msg.textContent = 'Admin 6-digit code required to trigger active BLE scan remotely.';
         }} else {{
           msg.style.color = 'var(--amber)';
           msg.textContent = 'No new BLE advertisement caught in 3.2s window — verify Aranet4 is nearby with Smart Home Integration enabled.';
@@ -2001,15 +2034,14 @@ def render_dashboard_html(
       msg.textContent = `Importing ${{file.name}}...`;
       try {{
         const csvText = await file.text();
-        const res = await fetch(withTokenUrl('/api/v1/aranet/import'), {{
-          method: 'POST',
-          headers: apiHeaders(),
-          body: JSON.stringify({{ csv: csvText }})
-        }});
+        const res = await authedPost('/api/v1/aranet/import', {{ csv: csvText }});
         const j = await res.json();
         if (res.ok && j.ok) {{
           msg.style.color = 'var(--emerald)';
           msg.textContent = `✓ Imported ${{j.imported}} historical Aranet4 readings (${{j.total_stored}} total samples stored) — charts & nightly sleep logs updated!`;
+        }} else if (res.status === 401) {{
+          msg.style.color = 'var(--amber)';
+          msg.textContent = 'Admin 6-digit code required to import CSV files remotely.';
         }} else {{
           msg.style.color = 'var(--coral)';
           msg.textContent = 'Could not parse CSV — export directly from the Aranet4 app history menu.';
@@ -2023,7 +2055,7 @@ def render_dashboard_html(
     }});
 
     // Passive mobile PWA visibility check-in when opened on an Android device on local LAN
-    if (!REMOTE_TOTP_GATE && /Android/i.test(navigator.userAgent || '') && API_TOKEN) {{
+    if (!REMOTE_PORTAL && /Android/i.test(navigator.userAgent || '') && API_TOKEN) {{
       fetch(withTokenUrl('/api/v1/phone/ping?e=pwa_open'), {{ method: 'POST' }}).catch(() => {{}});
     }}
 

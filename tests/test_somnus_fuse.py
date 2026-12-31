@@ -759,7 +759,7 @@ class TestSomnusFuse(unittest.TestCase):
                     rc = cli_main(["status", "--json", "--days", "7"])
                 self.assertEqual(rc, 0)
                 st = json.loads(buf.getvalue())
-                self.assertEqual(st["version"], "1.7.0")
+                self.assertEqual(st["version"], "1.7.1")
                 self.assertIsNotNone(st["sleep_analytics"])
                 self.assertGreaterEqual(st["sleep_analytics"]["completed_nights"], 2)
                 self.assertIsNotNone(st["sleep_analytics"]["sleep_regularity_index"])
@@ -777,6 +777,15 @@ class TestSomnusFuse(unittest.TestCase):
                 portal_html = portal_out.read_text(encoding="utf-8")
                 self.assertIn("256-BIT TOTP PROTOCOL", portal_html)
                 self.assertIn("const REMOTE_TOTP_GATE = true;", portal_html)
+
+                # Export open public remote portal HTML (--public)
+                pub_out = Path(tmp) / "portal_public" / "index.html"
+                rc_pub = cli_main(["export-portal-html", "--public", "--out", str(pub_out), "--api-base", "/sleep"])
+                self.assertEqual(rc_pub, 0)
+                pub_html = pub_out.read_text(encoding="utf-8")
+                self.assertNotIn("256-BIT TOTP PROTOCOL", pub_html)
+                self.assertIn("const REMOTE_PORTAL = true;", pub_html)
+                self.assertIn("const REMOTE_TOTP_GATE = false;", pub_html)
 
     def test_remote_proxy_totp_auth_blocks_unauthenticated_tunnel_traffic(self) -> None:
         import time as _time
@@ -849,6 +858,45 @@ class TestSomnusFuse(unittest.TestCase):
                     st_data = json.loads(r.read().decode())
                     self.assertTrue(st_data["ok"])
                     self.assertEqual(st_data["lan_base_url"], "")
+
+                # 6. Public read mode (`public_read_portal=True`) allows unauthenticated GET reads
+                #    while STILL blocking unauthenticated POST writes and `/api/v1/auto-pair`!
+                cfg["public_read_portal"] = True
+                db.insert_event(
+                    ts=now_ts,
+                    source="phone",
+                    kind="phone_ping",
+                    detail="hb",
+                    payload={"client_ip": "192.168.1.99", "battery": 88},
+                )
+                pub_status_req = urllib.request.Request(
+                    f"http://127.0.0.1:{port}/api/v1/status",
+                    headers={"CF-Connecting-IP": "203.0.113.77"},
+                )
+                with urllib.request.urlopen(pub_status_req, timeout=3) as r:
+                    pub_st = json.loads(r.read().decode())
+                    self.assertTrue(pub_st["ok"])
+                    self.assertEqual(pub_st["lan_base_url"], "")
+                    self.assertEqual(pub_st["setup_url"], "")
+                    self.assertNotIn("192.168.1.99", json.dumps(pub_st))
+
+                # Unauthenticated remote POST write (/api/v1/notes) must STILL return 401
+                pub_write_req = urllib.request.Request(
+                    f"http://127.0.0.1:{port}/api/v1/notes",
+                    data=json.dumps({"night_date": "2026-12-30", "notes": "bot spam"}).encode("utf-8"),
+                    headers={"Content-Type": "application/json", "CF-Connecting-IP": "203.0.113.77"},
+                    method="POST",
+                )
+                with self.assertRaises(urllib.error.HTTPError) as ctx_w:
+                    urllib.request.urlopen(pub_write_req, timeout=3)
+                self.assertEqual(ctx_w.exception.code, 401)
+                ctx_w.exception.close()
+
+                # Unauthenticated remote /api/v1/auto-pair must STILL return 401
+                with self.assertRaises(urllib.error.HTTPError) as ctx_p2:
+                    urllib.request.urlopen(proxied_pair, timeout=3)
+                self.assertEqual(ctx_p2.exception.code, 401)
+                ctx_p2.exception.close()
             finally:
                 daemon.stop()
                 httpd.shutdown()

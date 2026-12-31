@@ -28,6 +28,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "privacy_strip_titles": True,
     "lan_trust_setup": True,
     "aranet4_ble_enabled": True,
+    "public_read_portal": False,
     "totp_secret_hex": "",
     "api_token": "",
     "pairing_key": "",
@@ -82,7 +83,13 @@ def _sanitize_config(cfg: dict[str, Any]) -> dict[str, Any]:
             out[k] = DEFAULT_CONFIG[k]
         else:
             out[k] = v.strip()
-    for bk in ("desktop_notifications", "privacy_strip_titles", "lan_trust_setup", "aranet4_ble_enabled"):
+    for bk in (
+        "desktop_notifications",
+        "privacy_strip_titles",
+        "lan_trust_setup",
+        "aranet4_ble_enabled",
+        "public_read_portal",
+    ):
         if not isinstance(out.get(bk), bool):
             out[bk] = bool(DEFAULT_CONFIG[bk])
     if not isinstance(out.get("host"), str) or not out["host"].strip():
@@ -164,6 +171,13 @@ def load_config(config_path: Path | None = None) -> dict[str, Any]:
         runtime_cfg["api_token"] = os.environ["SOMNUS_API_TOKEN"]
     if os.environ.get("SOMNUS_TOTP_HEX"):
         runtime_cfg["totp_secret_hex"] = os.environ["SOMNUS_TOTP_HEX"].strip()
+    if os.environ.get("SOMNUS_PUBLIC_READ"):
+        runtime_cfg["public_read_portal"] = os.environ["SOMNUS_PUBLIC_READ"].strip().lower() in (
+            "1",
+            "true",
+            "yes",
+            "on",
+        )
 
     return runtime_cfg
 

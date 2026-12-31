@@ -307,16 +307,21 @@ def make_handler(daemon: SomnusDaemon) -> type[BaseHTTPRequestHandler]:
                 return query["token"][0].strip()
             return ""
 
-        def _is_authorized_read(self, query: dict[str, list[str]]) -> bool:
+        def _is_authorized_write(self, query: dict[str, list[str]]) -> bool:
             if self._is_direct_loopback():
                 return True
             tok = self._extract_token(query)
             return daemon.check_token(tok)
 
+        def _is_authorized_read(self, query: dict[str, list[str]]) -> bool:
+            if self._is_authorized_write(query):
+                return True
+            return bool(daemon.cfg.get("public_read_portal", False))
+
         def _is_authorized_setup(self, query: dict[str, list[str]]) -> bool:
             if self._is_direct_loopback():
                 return True
-            if self._is_authorized_read(query):
+            if self._is_authorized_write(query):
                 return True
             if bool(daemon.cfg.get("lan_trust_setup", True)) and self._is_direct_private_lan():
                 return True
@@ -425,6 +430,8 @@ def make_handler(daemon: SomnusDaemon) -> type[BaseHTTPRequestHandler]:
                     {
                         "ok": True,
                         "authenticated": self._is_authorized_read(query),
+                        "write_authorized": self._is_authorized_write(query),
+                        "public_read": bool(daemon.cfg.get("public_read_portal", False)),
                         "totp_enabled": bool(str(daemon.cfg.get("totp_secret_hex") or "").strip()),
                         "remote": self._is_proxied_remote(),
                     },
@@ -589,13 +596,29 @@ def make_handler(daemon: SomnusDaemon) -> type[BaseHTTPRequestHandler]:
                         int(latest_env["humidity_pct"]),
                     )
                 aranet_seen = daemon.db.get_meta("aranet4_last_seen_at")
+                is_remote = self._is_proxied_remote()
+                if is_remote:
+                    if isinstance(last_summary, dict) and isinstance(last_summary.get("payload"), dict):
+                        last_summary = dict(last_summary)
+                        last_summary["payload"] = {
+                            k: v for k, v in last_summary["payload"].items() if k != "client_ip"
+                        }
+                    clean_recent = []
+                    for ev in recent:
+                        ev_copy = dict(ev)
+                        if isinstance(ev_copy.get("payload"), dict) and "client_ip" in ev_copy["payload"]:
+                            ev_copy["payload"] = {
+                                k: v for k, v in ev_copy["payload"].items() if k != "client_ip"
+                            }
+                        clean_recent.append(ev_copy)
+                    recent = clean_recent
                 self._send_json(
                     HTTPStatus.OK,
                     {
                         "ok": True,
                         "version": __version__,
-                        "lan_base_url": "" if self._is_proxied_remote() else daemon.lan_base_url,
-                        "setup_url": daemon.setup_url_with_key if self._is_direct_loopback() else "/setup",
+                        "lan_base_url": "" if is_remote else daemon.lan_base_url,
+                        "setup_url": "" if is_remote else (daemon.setup_url_with_key if self._is_direct_loopback() else "/setup"),
                         "pc_live": pc_live,
                         "phone": {
                             "paired": bool(paired_at),
@@ -642,6 +665,9 @@ def make_handler(daemon: SomnusDaemon) -> type[BaseHTTPRequestHandler]:
                 return
 
             if path == "/api/v1/aranet/scan":
+                if not self._is_authorized_write(query):
+                    self._send_json(HTTPStatus.UNAUTHORIZED, {"ok": False, "error": "unauthorized"})
+                    return
                 found = daemon.aranet_monitor.step(force=True)
                 latest_env = daemon.db.get_latest_env_reading()
                 if latest_env is not None:
@@ -680,7 +706,7 @@ def make_handler(daemon: SomnusDaemon) -> type[BaseHTTPRequestHandler]:
             query = parse_qs(parsed.query)
 
             if path == "/api/v1/aranet/import":
-                if not self._is_authorized_read(query):
+                if not self._is_authorized_write(query):
                     self._send_json(HTTPStatus.UNAUTHORIZED, {"ok": False, "error": "unauthorized"})
                     return
                 raw_body = self._read_raw_body(max_bytes=8_388_608)
@@ -758,11 +784,14 @@ def make_handler(daemon: SomnusDaemon) -> type[BaseHTTPRequestHandler]:
                 self._handle_aranet_reading(query, body)
                 return
 
-            if not self._is_authorized_read(query):
+            if not self._is_authorized_write(query):
                 self._send_json(HTTPStatus.UNAUTHORIZED, {"ok": False, "error": "unauthorized"})
                 return
 
             if path == "/api/v1/aranet/scan":
+                if not self._is_authorized_write(query):
+                    self._send_json(HTTPStatus.UNAUTHORIZED, {"ok": False, "error": "unauthorized"})
+                    return
                 found = daemon.aranet_monitor.step(force=True)
                 latest_env = daemon.db.get_latest_env_reading()
                 if latest_env is not None:
